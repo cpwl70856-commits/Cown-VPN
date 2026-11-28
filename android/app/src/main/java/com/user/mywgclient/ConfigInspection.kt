@@ -36,9 +36,25 @@ internal sealed class StartFailure {
     data class Other(val detail: String) : StartFailure()
 }
 
+private val wgQuickDirectives = setOf("table", "preup", "postup", "predown", "postdown", "saveconfig")
+
+/**
+ * Drops wg-quick directives that the official Android parser rejects.
+ * Routing is done by VpnService from AllowedIPs, so Table and the hook lines are unused.
+ */
+internal fun stripWgQuickDirectives(text: String): String {
+    return text.lineSequence().filter { line ->
+        val trimmed = line.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith(";")) return@filter true
+        val eq = trimmed.indexOf('=')
+        if (eq <= 0) return@filter true
+        trimmed.substring(0, eq).trim().lowercase() !in wgQuickDirectives
+    }.joinToString("\n")
+}
+
 /** Parses wg-quick text with the official tunnel library and checks it can be started. */
 internal fun inspectConfig(text: String): ConfigInspection {
-    val trimmed = text.trim()
+    val trimmed = stripWgQuickDirectives(text.trim())
     if (trimmed.isEmpty()) return ConfigInspection.Rejected(ConfigFailure.Empty)
     if (trimmed.length > MAX_CONF_CHARS) return ConfigInspection.Rejected(ConfigFailure.TooLarge)
     val config = try {

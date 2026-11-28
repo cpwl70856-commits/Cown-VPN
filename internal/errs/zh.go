@@ -16,6 +16,9 @@ func Friendly(err error) string {
 	lower := strings.ToLower(msg)
 
 	switch {
+	case strings.Contains(msg, "订阅"), strings.Contains(msg, "不支持该订阅"),
+		strings.Contains(lower, "sing-box"):
+		return msg
 	case strings.Contains(lower, "create tun"), strings.Contains(lower, "operation not permitted"),
 		strings.Contains(lower, "access is denied"), strings.Contains(lower, "permission denied"),
 		strings.Contains(lower, "wintun"):
@@ -71,8 +74,8 @@ func Friendly(err error) string {
 
 	case strings.Contains(lower, "二维码"), strings.Contains(lower, "qr"), strings.Contains(lower, "无法解析"),
 		strings.Contains(lower, "粘贴内容"):
-		return fmt.Sprintf("配置导入失败：%v\n\n请确认内容为完整 WireGuard 文本（含 [Interface]/[Peer]），"+
-			"或清晰的二维码 PNG/JPEG。摄像头实时扫码为后续功能。", err)
+		return fmt.Sprintf("配置导入失败：%v\n\n请确认内容为完整 WireGuard 文本（含 [Interface]/[Peer]）、"+
+			"多节点列表、Base64，或 wireguard:// 链接。桌面端请导入二维码图片；手机端可以扫码。", err)
 
 	case strings.Contains(lower, "保存"), strings.Contains(lower, "write"), strings.Contains(lower, "permission"),
 		strings.Contains(lower, "mkdir"):

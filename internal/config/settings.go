@@ -9,17 +9,18 @@ import (
 
 // Settings persists UI preferences and last successful connection metadata.
 type Settings struct {
-	WizardCompleted  bool      `json:"wizard_completed"`
-	OnboardingDone   bool      `json:"onboarding_done"`
-	RouteMode        string    `json:"route_mode"` // "split" | "global"
-	LastSuccessAt    time.Time `json:"last_success_at,omitempty"`
-	MinimizeToTray   bool      `json:"minimize_to_tray"`
-	AutoReconnect    bool      `json:"auto_reconnect"`
-	LastProfilePath  string    `json:"last_profile_path,omitempty"`
-	DefaultProfileID string    `json:"default_profile_id,omitempty"`
-	Autostart        bool      `json:"autostart"`
-	LogLevel         string    `json:"log_level"` // "all" | "info" | "warn" | "error"
-	FollowSystemTheme bool     `json:"follow_system_theme"`
+	WizardCompleted   bool      `json:"wizard_completed"`
+	OnboardingDone    bool      `json:"onboarding_done"`
+	RouteMode         string    `json:"route_mode"` // "split" | "global"
+	LastSuccessAt     time.Time `json:"last_success_at,omitempty"`
+	MinimizeToTray    bool      `json:"minimize_to_tray"`
+	AutoReconnect     bool      `json:"auto_reconnect"`
+	LastProfilePath   string    `json:"last_profile_path,omitempty"`
+	DefaultProfileID  string    `json:"default_profile_id,omitempty"`
+	SelectedProfileID string    `json:"selected_profile_id,omitempty"`
+	Autostart         bool      `json:"autostart"`
+	LogLevel          string    `json:"log_level"` // "all" | "info" | "warn" | "error"
+	FollowSystemTheme bool      `json:"follow_system_theme"`
 }
 
 // DefaultSettings returns sensible first-run defaults.

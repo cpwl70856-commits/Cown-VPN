@@ -2,11 +2,17 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="." />
+        <exclude domain="file" path="last.conf" />
+        <exclude domain="file" path="nodes.json" />
+        <exclude domain="file" path="feedback.log" />
         <exclude domain="database" path="." />
         <exclude domain="sharedpref" path="." />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="." />
+        <exclude domain="file" path="last.conf" />
+        <exclude domain="file" path="nodes.json" />
+        <exclude domain="file" path="feedback.log" />
         <exclude domain="database" path="." />
         <exclude domain="sharedpref" path="." />
     </device-transfer>

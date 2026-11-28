@@ -44,6 +44,7 @@ class CownVpnService : GoBackend.VpnService() {
     }
 
     override fun onRevoke() {
+        TunnelController.noteRevoked()
         TunnelState.message.postValue(getString(R.string.vpn_revoked))
         super.onRevoke()
     }

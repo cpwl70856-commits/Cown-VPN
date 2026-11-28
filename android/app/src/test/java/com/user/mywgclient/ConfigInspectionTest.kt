@@ -103,6 +103,23 @@ class ConfigInspectionTest {
     }
 
     @Test
+    fun wgQuickTableDirectiveIsIgnored() {
+        val text = """
+            [Interface]
+            PrivateKey = $CLIENT_PRIVATE_KEY
+            Address = 10.8.0.2/24
+            Table = off
+            PostUp = ip route add 10.8.0.0/24 dev wg0
+
+            [Peer]
+            PublicKey = $SERVER_PUBLIC_KEY
+            Endpoint = vpn.example.com:51820
+            AllowedIPs = 0.0.0.0/0
+        """.trimIndent()
+        assertTrue(inspectConfig(text) is ConfigInspection.Ready)
+    }
+
+    @Test
     fun commentsAndBlankLinesStillParse() {
         val text = """
             # imported from a file

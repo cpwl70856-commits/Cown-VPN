@@ -29,6 +29,11 @@ func (ui *clientUI) refreshProfileSelect() {
 		if p.ID == defID {
 			label += " ★"
 		}
+		if p.LatencyMs > 0 {
+			label += fmt.Sprintf(" · %dms", p.LatencyMs)
+		} else if p.LatencyMs < 0 {
+			label += " · 无响应"
+		}
 		names = append(names, label)
 		ids = append(ids, p.ID)
 		if ui.activeProfile != "" && p.ID == ui.activeProfile {
@@ -68,21 +73,31 @@ func (ui *clientUI) onProfileSelected(name string) {
 		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 		return
 	}
-	ui.activeProfile = id
+	ui.rememberSelection(id)
 	ui.applyConfig(cfg)
-	ui.appendLog("info", "已切换档案: "+meta.Name)
+	ui.appendLog("info", "已切换节点: "+meta.Name)
 }
 
 func (ui *clientUI) loadInitialProfile() {
 	_ = config.EnsureMigratedProfile()
 	ui.refreshProfileSelect()
+	if ui.settings != nil && ui.settings.SelectedProfileID != "" {
+		cfg, meta, err := config.LoadNamedProfile(ui.settings.SelectedProfileID)
+		if err == nil {
+			ui.rememberSelection(meta.ID)
+			ui.applyConfig(cfg)
+			ui.refreshProfileSelect()
+			ui.appendLog("info", "已加载上次选择的节点: "+meta.Name)
+			return
+		}
+	}
 	if ui.settings != nil && ui.settings.DefaultProfileID != "" {
 		cfg, meta, err := config.LoadNamedProfile(ui.settings.DefaultProfileID)
 		if err == nil {
-			ui.activeProfile = meta.ID
+			ui.rememberSelection(meta.ID)
 			ui.applyConfig(cfg)
 			ui.refreshProfileSelect()
-			ui.appendLog("info", "已加载默认档案: "+meta.Name)
+			ui.appendLog("info", "已加载默认节点: "+meta.Name)
 			return
 		}
 	}
@@ -90,20 +105,20 @@ func (ui *clientUI) loadInitialProfile() {
 	if defID != "" {
 		cfg, meta, err := config.LoadNamedProfile(defID)
 		if err == nil {
-			ui.activeProfile = meta.ID
+			ui.rememberSelection(meta.ID)
 			ui.applyConfig(cfg)
 			ui.refreshProfileSelect()
-			ui.appendLog("info", "已加载默认档案: "+meta.Name)
+			ui.appendLog("info", "已加载默认节点: "+meta.Name)
 			return
 		}
 	}
 	if len(list) > 0 {
 		cfg, meta, err := config.LoadNamedProfile(list[0].ID)
 		if err == nil {
-			ui.activeProfile = meta.ID
+			ui.rememberSelection(meta.ID)
 			ui.applyConfig(cfg)
 			ui.refreshProfileSelect()
-			ui.appendLog("info", "已加载档案: "+meta.Name)
+			ui.appendLog("info", "已加载节点: "+meta.Name)
 			return
 		}
 	}
@@ -143,15 +158,13 @@ func (ui *clientUI) saveCurrentToProfile() {
 			dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 			return
 		}
-		ui.activeProfile = id
-		if ui.settings == nil {
-			ui.settings = config.DefaultSettings()
-		}
+		ui.rememberSelection(id)
 		ui.settings.RouteMode = string(ui.routeMode())
 		ui.settings.AutoReconnect = ui.autoReconnect.Checked
+		ui.settings.SelectedProfileID = id
 		_ = config.SaveSettings(ui.settings)
 		ui.refreshProfileSelect()
-		ui.appendLog("info", "已保存档案: "+name)
+		ui.appendLog("info", "已保存节点: "+name)
 		dialog.ShowInformation("保存成功", "档案「"+name+"」已保存。", ui.win)
 	}, ui.win)
 }
@@ -163,7 +176,7 @@ func (ui *clientUI) showProfileManager() {
 		return
 	}
 	if len(list) == 0 {
-		dialog.ShowInformation("配置档案", "还没有档案。请先「保存到档案」或导入配置。", ui.win)
+		dialog.ShowInformation("节点", "还没有节点。请先导入配置、二维码或订阅链接。", ui.win)
 		return
 	}
 
@@ -209,8 +222,8 @@ func (ui *clientUI) showProfileManager() {
 			dialog.ShowError(err, ui.win)
 			return
 		}
-		ui.activeProfile = id
-		ui.appendLog("info", "已设为默认档案")
+		ui.rememberSelection(id)
+		ui.appendLog("info", "已设为默认节点")
 		ui.refreshProfileSelect()
 		ui.showProfileManager()
 	})
@@ -229,8 +242,19 @@ func (ui *clientUI) showProfileManager() {
 			}
 			if ui.activeProfile == id {
 				ui.activeProfile = ""
+				if ui.settings != nil {
+					ui.settings.SelectedProfileID = ""
+					_ = config.SaveSettings(ui.settings)
+				}
+				_, def, _ := config.ListProfiles()
+				if def != "" {
+					if cfg, meta, lerr := config.LoadNamedProfile(def); lerr == nil {
+						ui.rememberSelection(meta.ID)
+						ui.applyConfig(cfg)
+					}
+				}
 			}
-			ui.appendLog("info", "已删除档案")
+			ui.appendLog("info", "已删除节点")
 			ui.refreshProfileSelect()
 		}, ui.win)
 	})
@@ -265,18 +289,34 @@ func (ui *clientUI) showProfileManager() {
 			dialog.ShowError(err, ui.win)
 			return
 		}
-		ui.activeProfile = id
+		ui.rememberSelection(id)
 		ui.applyConfig(cfg)
 		ui.refreshProfileSelect()
-		ui.appendLog("info", "已切换档案: "+meta.Name)
+		ui.appendLog("info", "已切换节点: "+meta.Name)
+	})
+	latencyBtn := widget.NewButton("测试延迟", func() {
+		id := idByLabel[sel.Selected]
+		if id == "" {
+			return
+		}
+		cfg, meta, err := config.LoadNamedProfile(id)
+		if err != nil {
+			dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
+			return
+		}
+		endpoint := ""
+		if peer := cfg.PrimaryPeer(); peer != nil {
+			endpoint = peer.Endpoint
+		}
+		ui.probeProfile(id, meta.Name, endpoint)
 	})
 
 	body := container.NewVBox(
-		widget.NewLabel("选择档案："),
+		widget.NewLabel("选择节点："),
 		sel,
-		container.NewHBox(switchBtn, defaultBtn, renameBtn, deleteBtn, exportBtn),
+		container.NewHBox(switchBtn, defaultBtn, renameBtn, deleteBtn, exportBtn, latencyBtn),
 	)
-	d := dialog.NewCustom("管理配置档案", "关闭", body, ui.win)
-	d.Resize(fyne.NewSize(520, 220))
+	d := dialog.NewCustom("管理节点", "关闭", body, ui.win)
+	d.Resize(fyne.NewSize(640, 240))
 	d.Show()
 }

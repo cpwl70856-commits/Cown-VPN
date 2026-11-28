@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <exclude domain="file" path="." />
+    <exclude domain="file" path="last.conf" />
+    <exclude domain="file" path="nodes.json" />
+    <exclude domain="file" path="feedback.log" />
     <exclude domain="database" path="." />
     <exclude domain="sharedpref" path="." />
 </full-backup-content>

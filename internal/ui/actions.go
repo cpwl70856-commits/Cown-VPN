@@ -235,12 +235,5 @@ func (ui *clientUI) importFromClipboard() {
 		dialog.ShowInformation("剪贴板导入", "剪贴板为空。请先复制完整 WireGuard 配置或 vpn:// 文本。", ui.win)
 		return
 	}
-	cfg, err := config.ParseImportText(clip)
-	if err != nil {
-		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
-		ui.appendLog("error", "剪贴板导入失败: "+err.Error())
-		return
-	}
-	ui.applyImported(cfg, "已从剪贴板一键导入配置")
-	dialog.ShowInformation("导入成功", "已从剪贴板填充配置，可直接连接或先「测试配置」。", ui.win)
+	ui.importText(clip, "剪贴板")
 }
