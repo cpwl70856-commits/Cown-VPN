@@ -286,28 +286,25 @@ func splitCSV(s string) []string {
 	return out
 }
 
-// SaveFile writes a standard WireGuard conf.
-func SaveFile(path string, cfg *Config) error {
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
+// MarshalWGQuick renders a standard wg-quick document.
+func (c *Config) MarshalWGQuick() string {
+	if c == nil {
+		return ""
 	}
 	var b strings.Builder
 	b.WriteString("[Interface]\n")
-	fmt.Fprintf(&b, "PrivateKey = %s\n", cfg.PrivateKey)
-	fmt.Fprintf(&b, "Address = %s\n", cfg.Address)
-	if cfg.ListenPort > 0 {
-		fmt.Fprintf(&b, "ListenPort = %d\n", cfg.ListenPort)
+	fmt.Fprintf(&b, "PrivateKey = %s\n", c.PrivateKey)
+	fmt.Fprintf(&b, "Address = %s\n", c.Address)
+	if c.ListenPort > 0 {
+		fmt.Fprintf(&b, "ListenPort = %d\n", c.ListenPort)
 	}
-	if cfg.MTU > 0 {
-		fmt.Fprintf(&b, "MTU = %d\n", cfg.MTU)
+	if c.MTU > 0 {
+		fmt.Fprintf(&b, "MTU = %d\n", c.MTU)
 	}
-	if len(cfg.DNS) > 0 {
-		fmt.Fprintf(&b, "DNS = %s\n", strings.Join(cfg.DNS, ", "))
+	if len(c.DNS) > 0 {
+		fmt.Fprintf(&b, "DNS = %s\n", strings.Join(c.DNS, ", "))
 	}
-	for _, p := range cfg.Peers {
+	for _, p := range c.Peers {
 		b.WriteString("\n[Peer]\n")
 		fmt.Fprintf(&b, "PublicKey = %s\n", p.PublicKey)
 		if p.PresharedKey != "" {
@@ -323,7 +320,18 @@ func SaveFile(path string, cfg *Config) error {
 			fmt.Fprintf(&b, "PersistentKeepalive = %d\n", p.PersistentKeepalive)
 		}
 	}
-	return os.WriteFile(path, []byte(b.String()), 0o600)
+	return b.String()
+}
+
+// SaveFile writes a standard WireGuard conf.
+func SaveFile(path string, cfg *Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(cfg.MarshalWGQuick()), 0o600)
 }
 
 // DefaultProfilePath returns ~/.config/mywgclient/profile.conf (or OS equivalent).
