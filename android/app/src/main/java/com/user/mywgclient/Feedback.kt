@@ -38,12 +38,15 @@ object Feedback {
     @Volatile
     var reporter: FeedbackReporter = FeedbackReporter { }
 
-    private val secretLine = Regex("(?i)(PrivateKey|PresharedKey)\\s*=\\s*\\S+")
+    private val secretLine = Regex("(?i)(PrivateKey|PresharedKey)\\s*=\\s*\\S+|\"(private_key|pre_shared_key|password)\"\\s*:\\s*\"[^\"]*\"")
 
     fun redact(message: String): String {
         val trimmed = message.trim()
         if (trimmed.isEmpty()) return ""
-        val hidden = secretLine.replace(message) { "${it.groupValues[1]} = [已隐藏]" }
+        val hidden = secretLine.replace(message) { match ->
+            val label = match.groupValues[1].ifBlank { match.groupValues[2].ifBlank { "secret" } }
+            "$label = [已隐藏]"
+        }
         if (hidden.contains("[Interface]") || hidden.contains("[interface]")) {
             return "配置内容已隐藏（报告里不包含完整配置或私钥）"
         }

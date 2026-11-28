@@ -15,6 +15,7 @@ import (
 	"github.com/user/mywgclient/internal/config"
 	"github.com/user/mywgclient/internal/diag"
 	"github.com/user/mywgclient/internal/errs"
+	"github.com/user/mywgclient/internal/node"
 )
 
 func (ui *clientUI) rememberSelection(id string) {
@@ -87,7 +88,7 @@ func (ui *clientUI) configForConnect() (*config.Config, error) {
 }
 
 func (ui *clientUI) importText(text, source string) {
-	parsed, err := config.ParseSubscription(text)
+	parsed, err := node.Parse(text)
 	if err != nil {
 		diag.Record("import", err.Error())
 		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
@@ -97,20 +98,21 @@ func (ui *clientUI) importText(text, source string) {
 	ui.addImportedNodes(parsed, source)
 }
 
-func (ui *clientUI) addImportedNodes(parsed *config.Subscription, source string) {
+func (ui *clientUI) addImportedNodes(parsed *node.Subscription, source string) {
 	if parsed == nil || len(parsed.Nodes) == 0 {
 		dialog.ShowError(fmt.Errorf("没有可导入的节点"), ui.win)
 		return
 	}
 	var first string
-	var firstCfg *config.Config
+	var firstNode *node.Node
 	added := 0
-	for _, node := range parsed.Nodes {
-		name := node.Name
+	for _, item := range parsed.Nodes {
+		name := item.Name
 		if strings.TrimSpace(name) == "" {
 			name = "导入节点"
+			item.Name = name
 		}
-		id, err := config.SaveNamedProfile("", name, node.Config)
+		id, err := node.Save("", item)
 		if err != nil {
 			diag.Record("import", err.Error())
 			ui.appendLog("warn", "保存节点失败: "+errs.Friendly(err))
@@ -119,7 +121,7 @@ func (ui *clientUI) addImportedNodes(parsed *config.Subscription, source string)
 		added++
 		if first == "" {
 			first = id
-			firstCfg = node.Config
+			firstNode = item
 		}
 	}
 	if added == 0 {
@@ -127,8 +129,8 @@ func (ui *clientUI) addImportedNodes(parsed *config.Subscription, source string)
 		return
 	}
 	ui.rememberSelection(first)
-	if firstCfg != nil {
-		ui.applyConfig(firstCfg)
+	if firstNode != nil {
+		ui.showNode(firstNode)
 	}
 	ui.refreshProfileSelect()
 	extra := ""
@@ -145,7 +147,7 @@ func (ui *clientUI) addImportedNodes(parsed *config.Subscription, source string)
 func (ui *clientUI) importSubscriptionDialog() {
 	entry := widget.NewEntry()
 	entry.SetPlaceHolder("https://example.com/wg-sub")
-	hint := widget.NewLabel("只会向这个地址发送 GET，不会把订阅内容转发到其他服务。支持 WireGuard 配置列表、标准 wg-quick、Base64，以及 vpn:// / wireguard:// 链接。不支持 sing-box、Clash、Shadowsocks。")
+	hint := widget.NewLabel("只会向这个地址发送 GET，不会把订阅内容转发到其他服务。支持 Clash YAML、sing-box JSON、Base64 分享链接（vmess / vless / trojan / ss / hysteria2 / socks）以及原来的 WireGuard 格式。")
 	hint.Wrapping = fyne.TextWrapWord
 	form := container.NewBorder(hint, nil, nil, nil, entry)
 	dialog.ShowCustomConfirm("订阅链接", "下载", "取消", form, func(ok bool) {

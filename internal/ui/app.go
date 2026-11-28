@@ -18,7 +18,9 @@ import (
 	"github.com/user/mywgclient/internal/config"
 	"github.com/user/mywgclient/internal/crypto"
 	"github.com/user/mywgclient/internal/diag"
+	"github.com/user/mywgclient/internal/engine"
 	"github.com/user/mywgclient/internal/errs"
+	"github.com/user/mywgclient/internal/node"
 	"github.com/user/mywgclient/internal/platform"
 	"github.com/user/mywgclient/internal/tunnel"
 )
@@ -33,7 +35,7 @@ func Run() {
 		a.SetIcon(theme.ComputerIcon())
 		applySystemTheme(a)
 
-		w := a.NewWindow("Cown VPN — WireGuard 客户端")
+		w := a.NewWindow("Cown VPN")
 		w.Resize(fyne.NewSize(880, 820))
 
 		tun := tunnel.New()
@@ -41,7 +43,7 @@ func Run() {
 		w.SetContent(ui.build())
 		ui.setupTray()
 		ui.setupDragDrop()
-		ui.appendLog("info", "就绪。可向导配置、剪贴板一键导入、拖放 .conf，或粘贴配置文本。")
+		ui.appendLog("info", "就绪。简单模式一键连接；高级模式可管理节点、查看日志和路由。导入支持 WireGuard、Clash、sing-box 和常见分享链接。")
 		ui.refreshPrivilegeBanner()
 		_ = config.EnsureMigratedProfile()
 		ui.loadInitialProfile()
@@ -107,11 +109,18 @@ type clientUI struct {
 	listenPort *widget.Entry
 	mtu        *widget.Entry
 
-	connectBtn *widget.Button
-	statsStop  chan struct{}
-	watchStop  chan struct{}
-	userStop   bool
-	connecting sync.Mutex // prevent double-connect races from tray+button
+	connectBtn    *widget.Button
+	statsStop     chan struct{}
+	watchStop     chan struct{}
+	userStop      bool
+	connecting    sync.Mutex // prevent double-connect races from tray+button
+	sessionStatus tunnel.Status
+	engineSess    *engine.Session
+	modeSelect    *widget.Select
+	pageHost      *fyne.Container
+	simpleBody    fyne.CanvasObject
+	advancedBody  fyne.CanvasObject
+	currentNode   *widget.Label
 
 	trayStatus     *fyne.MenuItem
 	trayConnect    *fyne.MenuItem
@@ -322,27 +331,60 @@ func (ui *clientUI) build() fyne.CanvasObject {
 		ui.logEntry.SetText("")
 	})
 
-	row1 := container.NewHBox(ui.connectBtn, wizardBtn, clipBtn, pasteBtn, qrBtn, importBtn, subBtn, exportBtn)
+	row1 := container.NewHBox(wizardBtn, clipBtn, pasteBtn, qrBtn, importBtn, subBtn, exportBtn)
 	row2 := container.NewHBox(diagBtn, testCfgBtn, testTUNBtn, sudoBtn, routeCmdBtn, copyIPBtn, logsBtn)
 	row3 := container.NewHBox(profilesBtn, saveBtn, loadBtn, onboardBtn, exportLogBtn, clearLog,
 		widget.NewLabel("日志级别"), ui.logFilter)
+
+	viewCfg := widget.NewButton("查看 sing-box 配置", ui.showGeneratedConfig)
+	viewRoute := widget.NewButton("查看路由规则", ui.showRouteRules)
+	editRaw := widget.NewButton("编辑节点配置", ui.editNodeText)
+	row4 := container.NewHBox(viewCfg, viewRoute, editRaw)
 
 	logBox := container.NewBorder(
 		widget.NewLabelWithStyle("日志", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 		nil, nil, nil, ui.logEntry,
 	)
+	ui.advancedBody = container.NewBorder(nil, nil, nil, nil, container.NewVBox(row1, row2, row3, row4, form, logBox))
+
+	simpleHint := widget.NewLabel("一键连接。已测过延迟时自动选最快的节点，否则用默认节点，再否则用当前选中的节点。")
+	simpleHint.Wrapping = fyne.TextWrapWord
+	ui.simpleBody = container.NewVBox(
+		simpleHint,
+		container.NewHBox(
+			widget.NewButton("剪贴板导入", ui.importFromClipboard),
+			widget.NewButton("粘贴…", ui.pasteConfDialog),
+			widget.NewButton("导入文件…", ui.importConf),
+			widget.NewButton("订阅链接…", ui.importSubscriptionDialog),
+		),
+	)
+
+	ui.currentNode = widget.NewLabel("当前节点：还没有节点。请先导入。")
+	ui.currentNode.Wrapping = fyne.TextWrapWord
+	ui.modeSelect = widget.NewSelect([]string{"简单模式", "高级模式"}, nil)
+	if ui.simpleMode() {
+		ui.modeSelect.SetSelected("简单模式")
+	} else {
+		ui.modeSelect.SetSelected("高级模式")
+	}
+	ui.modeSelect.OnChanged = ui.onUIMode
+	ui.pageHost = container.NewMax(ui.simpleBody)
+	ui.applyPage()
+	ui.refreshCurrentNode()
 
 	return container.NewBorder(
 		container.NewVBox(
-			widget.NewLabelWithStyle("Cown VPN", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+			container.NewHBox(
+				widget.NewLabelWithStyle("Cown VPN", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+				ui.modeSelect,
+				ui.connectBtn,
+			),
 			header,
+			ui.currentNode,
 			widget.NewSeparator(),
-			row1,
-			row2,
-			row3,
 		),
 		nil, nil, nil,
-		container.NewBorder(form, nil, nil, nil, logBox),
+		ui.pageHost,
 	)
 }
 
@@ -354,7 +396,8 @@ func (ui *clientUI) setupDragDrop() {
 				continue
 			}
 			lower := strings.ToLower(path)
-			if strings.HasSuffix(lower, ".conf") || strings.HasSuffix(lower, ".txt") {
+			if strings.HasSuffix(lower, ".conf") || strings.HasSuffix(lower, ".txt") ||
+				strings.HasSuffix(lower, ".json") || strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") {
 				ui.importFilePath(path, "拖放文件")
 				return
 			}
@@ -369,7 +412,7 @@ func (ui *clientUI) setupDragDrop() {
 				return
 			}
 		}
-		dialog.ShowInformation("拖放", "请拖放 .conf / .txt 配置文件，或二维码图片。", ui.win)
+		dialog.ShowInformation("拖放", "请拖放配置文件（.conf / .txt / .json / .yaml）或二维码图片。", ui.win)
 	})
 }
 
@@ -400,6 +443,7 @@ func (ui *clientUI) routeMode() tunnel.RouteMode {
 }
 
 func (ui *clientUI) setStatus(s tunnel.Status) {
+	ui.sessionStatus = s
 	switch s {
 	case tunnel.StatusConnected:
 		ui.statusDot.SetText("●")
@@ -592,13 +636,16 @@ func tunnelHasFull(allowed []string) bool {
 }
 
 func (ui *clientUI) toggleConnect() {
-	st := ui.tun.Status()
+	st := ui.sessionStatus
 	if st == tunnel.StatusConnected || st == tunnel.StatusConnecting || st == tunnel.StatusTesting {
 		ui.userStop = true
 		ui.stopWatchers()
-		_ = ui.tun.Disconnect()
+		if ui.engineSess != nil {
+			ui.engineSess.Stop()
+			ui.engineSess = nil
+		}
 		ui.setStatus(tunnel.StatusDisconnected)
-		ui.appendLog("info", "已断开，并清理本会话添加的路由。")
+		ui.appendLog("info", "已断开 sing-box。")
 		return
 	}
 
@@ -608,7 +655,7 @@ func (ui *clientUI) toggleConnect() {
 	}
 	defer ui.connecting.Unlock()
 
-	cfg, err := ui.configForConnect()
+	n, err := ui.nodeForConnect()
 	if err != nil {
 		diag.Record("connect", err.Error())
 		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
@@ -616,27 +663,53 @@ func (ui *clientUI) toggleConnect() {
 		return
 	}
 	ui.userStop = false
-	ui.beginConnect(cfg, false)
+	ui.beginConnect(n, false)
 }
 
-func (ui *clientUI) beginConnect(cfg *config.Config, isReconnect bool) {
-	if ui.tun.Status() != tunnel.StatusDisconnected {
+func (ui *clientUI) beginConnect(n *node.Node, isReconnect bool) {
+	if ui.sessionStatus != tunnel.StatusDisconnected {
 		ui.appendLog("warn", "已有连接/连接中，跳过重复连接。")
 		return
 	}
 	mode := ui.routeMode()
-	ui.setStatus(tunnel.StatusConnecting)
-	if isReconnect {
-		ui.appendLog("info", fmt.Sprintf("自动重连 %s（%s）…", cfg.PrimaryPeer().Endpoint, modeLabel(mode)))
+	modeName := "split"
+	if mode == tunnel.RouteModeGlobal {
+		modeName = "global"
+	}
+	var text string
+	var genErr error
+	if ui.simpleMode() {
+		group, _ := ui.loadAllNodes()
+		if len(group) == 0 {
+			group = []*node.Node{n}
+		}
+		text, genErr = node.GenerateGroup(group, n.Name, modeName)
 	} else {
-		ui.appendLog("info", fmt.Sprintf("正在连接 %s（%s）…", cfg.PrimaryPeer().Endpoint, modeLabel(mode)))
+		text, genErr = node.Generate(n, modeName)
+	}
+	if genErr != nil {
+		diag.Record("connect", genErr.Error())
+		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(genErr)), ui.win)
+		ui.appendLog("error", "生成配置失败: "+genErr.Error())
+		return
+	}
+	ui.setStatus(tunnel.StatusConnecting)
+	target := n.Endpoint()
+	if target == "" {
+		target = n.Name
+	}
+	if isReconnect {
+		ui.appendLog("info", fmt.Sprintf("自动重连 %s（%s，sing-box）…", target, modeLabel(mode)))
+	} else {
+		ui.appendLog("info", fmt.Sprintf("正在用 sing-box 连接 %s（%s）…", target, modeLabel(mode)))
 	}
 
 	go func() {
-		err := ui.tun.ConnectWithOptions(cfg, connectTimeout, tunnel.ConnectOptions{RouteMode: mode})
+		sess, err := engine.Start(text)
 		fyne.Do(func() {
 			if err != nil {
-				if ui.tun.Status() == tunnel.StatusDisconnected && ui.userStop {
+				if ui.userStop {
+					ui.setStatus(tunnel.StatusDisconnected)
 					return
 				}
 				ui.setStatus(tunnel.StatusDisconnected)
@@ -646,28 +719,34 @@ func (ui *clientUI) beginConnect(cfg *config.Config, isReconnect bool) {
 				if !isReconnect {
 					dialog.ShowError(fmt.Errorf("%s", friendly), ui.win)
 				} else {
-					ui.appendLog("warn", "自动重连失败，将在隧道再次断开或手动连接时重试。")
+					ui.appendLog("warn", "自动重连失败。可手动再连接。")
 				}
 				return
 			}
+			ui.engineSess = sess
 			ui.setStatus(tunnel.StatusConnected)
-			ui.virtIP.SetText(stripCIDR(ui.tun.Address()))
-			ui.appendLog("info", fmt.Sprintf("已连接：%s（%s）", ui.tun.Name(), ui.tun.Address()))
-			if re := ui.tun.LastRouteError(); re != nil {
-				ui.appendLog("warn", "路由警告: "+tunnel.FormatRouteError(re))
+			if n.Protocol == node.ProtocolWireGuard && n.WG != nil && len(n.WG.Address) > 0 {
+				ui.virtIP.SetText(stripCIDR(n.WG.Address[0]))
+			} else {
+				ui.virtIP.SetText("tun")
 			}
+			ui.appendLog("info", fmt.Sprintf("sing-box 已启动：%s（%s）", n.Name, n.Protocol))
 			if mode == tunnel.RouteModeGlobal {
-				ui.appendLog("info", "全局模式：已尝试安装 0.0.0.0/1 与 128.0.0.0/1。若失败请点「全局路由命令」。断开时会清理。")
+				ui.appendLog("info", "全局模式：流量默认进入所选节点。断开时结束 sing-box 进程。")
 			}
-			if err := config.RememberSuccess(cfg, string(mode)); err != nil {
-				ui.appendLog("warn", "记住成功配置失败: "+err.Error())
+			if n.Protocol == node.ProtocolWireGuard {
+				if cfg, cerr := n.WireGuardConfig(); cerr == nil {
+					if err := config.RememberSuccess(cfg, string(mode)); err != nil {
+						ui.appendLog("warn", "记住成功配置失败: "+err.Error())
+					}
+				}
 			}
 			if s, err := config.LoadSettings(); err == nil {
 				ui.settings = s
 				ui.autoReconnect.SetChecked(s.AutoReconnect)
 			}
 			ui.startStats()
-			ui.watchTunnel(cfg)
+			ui.watchEngine(n)
 		})
 	}()
 }
@@ -690,6 +769,10 @@ func (ui *clientUI) startStats() {
 	ui.stopStats()
 	ui.statsStop = make(chan struct{})
 	stop := ui.statsStop
+	started := time.Now()
+	if ui.engineSess != nil {
+		started = ui.engineSess.StartedAt()
+	}
 	go func() {
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
@@ -698,19 +781,14 @@ func (ui *clientUI) startStats() {
 			case <-stop:
 				return
 			case <-ticker.C:
-				st, err := ui.tun.StatsWithRate()
-				connectedAt := ui.tun.ConnectedAt()
-				if err != nil {
-					continue
-				}
 				fyne.Do(func() {
-					ui.rxLabel.SetText("↓ " + formatBytes(st.RxBytes))
-					ui.txLabel.SetText("↑ " + formatBytes(st.TxBytes))
-					ui.rateLabel.SetText(fmt.Sprintf("↓%s/s ↑%s/s", formatRate(st.RxPerSec), formatRate(st.TxPerSec)))
-					ui.handshakeLbl.SetText("最近握手: " + formatHandshake(st.LastHandshakeUnix))
-					ui.connectedLbl.SetText("已连接时长: " + formatDurationSince(connectedAt))
+					ui.rxLabel.SetText("↓ —")
+					ui.txLabel.SetText("↑ —")
+					ui.rateLabel.SetText("速率由 sing-box 记录")
+					ui.handshakeLbl.SetText("引擎: sing-box " + node.SingBoxVersion)
+					ui.connectedLbl.SetText("已连接时长: " + formatDurationSince(started))
 					if ui.trayStatus != nil {
-						ui.trayStatus.Label = trayStatusText(true, st)
+						ui.trayStatus.Label = "状态: 已连接 · sing-box"
 						ui.refreshTrayMenu()
 					}
 				})
@@ -745,15 +823,15 @@ func (ui *clientUI) stopWatchers() {
 	}
 }
 
-func (ui *clientUI) watchTunnel(cfg *config.Config) {
+func (ui *clientUI) watchEngine(n *node.Node) {
 	if ui.watchStop != nil {
 		close(ui.watchStop)
 		ui.watchStop = nil
 	}
-	wait := ui.tun.Wait()
-	if wait == nil {
+	if ui.engineSess == nil {
 		return
 	}
+	wait := ui.engineSess.Done()
 	ui.watchStop = make(chan struct{})
 	stop := ui.watchStop
 	go func() {
@@ -766,27 +844,27 @@ func (ui *clientUI) watchTunnel(cfg *config.Config) {
 					return
 				}
 				ui.stopStats()
-				// Ensure routes cleaned even if device died unexpectedly.
-				_ = ui.tun.Disconnect()
+				ui.engineSess = nil
 				ui.setStatus(tunnel.StatusDisconnected)
-				ui.appendLog("warn", "隧道意外断开（可能网络切换）。已清理路由。")
+				ui.appendLog("warn", "sing-box 意外退出。")
 				if ui.settings != nil && ui.settings.AutoReconnect && !ui.userStop {
 					ui.appendLog("info", "将在 3 秒后自动重连…")
 					go func() {
 						time.Sleep(3 * time.Second)
 						fyne.Do(func() {
-							if ui.userStop || ui.tun.Status() != tunnel.StatusDisconnected {
+							if ui.userStop || ui.sessionStatus != tunnel.StatusDisconnected {
 								return
 							}
 							if !ui.autoReconnect.Checked {
 								return
 							}
-							next, err := ui.configForConnect()
+							next, err := ui.nodeForConnect()
 							if err != nil {
 								diag.Record("reconnect", err.Error())
 								ui.appendLog("error", "自动重连失败: "+err.Error())
 								return
 							}
+							_ = n
 							ui.beginConnect(next, true)
 						})
 					}()
@@ -863,6 +941,10 @@ func (ui *clientUI) exportConf() {
 func (ui *clientUI) quitApp() {
 	ui.userStop = true
 	ui.stopWatchers()
+	if ui.engineSess != nil {
+		ui.engineSess.Stop()
+		ui.engineSess = nil
+	}
 	_ = ui.tun.Disconnect()
 	tunnel.ForceCleanup("quit")
 	ui.app.Quit()

@@ -21,6 +21,8 @@ type Settings struct {
 	Autostart         bool      `json:"autostart"`
 	LogLevel          string    `json:"log_level"` // "all" | "info" | "warn" | "error"
 	FollowSystemTheme bool      `json:"follow_system_theme"`
+	// UIMode is "simple" or "advanced". Empty settings files stay on the default.
+	UIMode string `json:"ui_mode,omitempty"`
 }
 
 // DefaultSettings returns sensible first-run defaults.
@@ -34,6 +36,7 @@ func DefaultSettings() *Settings {
 		Autostart:         false,
 		LogLevel:          "all",
 		FollowSystemTheme: true,
+		UIMode:            "simple",
 	}
 }
 
@@ -68,6 +71,9 @@ func LoadSettings() (*Settings, error) {
 	}
 	if s.LogLevel == "" {
 		s.LogLevel = "all"
+	}
+	if s.UIMode != "advanced" {
+		s.UIMode = "simple"
 	}
 	return s, nil
 }

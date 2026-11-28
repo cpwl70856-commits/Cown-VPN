@@ -11,6 +11,7 @@ internal data class WgNode(
     val endpoint: String,
     val updatedAt: Long,
     val latencyMs: Int?,
+    val protocol: String = "wireguard",
 )
 
 internal data class NodeBook(
@@ -23,6 +24,15 @@ internal data class NodeBook(
         nodes.firstOrNull { it.id == selectedId }
             ?: nodes.firstOrNull { it.id == defaultId }
             ?: nodes.firstOrNull()
+
+    /** Simple mode: lowest measured latency, otherwise default, then selected. */
+    fun simplePick(): WgNode? {
+        val measured = nodes.filter { (it.latencyMs ?: 0) > 0 }.minByOrNull { it.latencyMs ?: Int.MAX_VALUE }
+        if (measured != null) return measured
+        nodes.firstOrNull { it.id == defaultId }?.let { return it }
+        nodes.firstOrNull { it.id == selectedId }?.let { return it }
+        return nodes.firstOrNull()
+    }
 
     fun added(incoming: List<ParsedNode>, now: Long, newId: (Int) -> String = { UUID.randomUUID().toString() }): NodeBook {
         if (incoming.isEmpty()) return this
@@ -42,6 +52,7 @@ internal data class NodeBook(
                 endpoint = node.endpoint,
                 updatedAt = now,
                 latencyMs = null,
+                protocol = node.protocol.ifBlank { "wireguard" },
             )
         }
         val first = created.first().id
@@ -89,6 +100,7 @@ internal data class NodeBook(
             append(",\"name\":").append(jsonQuote(node.name))
             append(",\"config\":").append(jsonQuote(node.configText))
             append(",\"endpoint\":").append(jsonQuote(node.endpoint))
+            append(",\"protocol\":").append(jsonQuote(node.protocol.ifBlank { "wireguard" }))
             append(",\"updatedAt\":").append(node.updatedAt)
             append(",\"latencyMs\":")
             if (node.latencyMs == null) append("null") else append(node.latencyMs)
@@ -98,7 +110,7 @@ internal data class NodeBook(
     }
 }
 
-private fun jsonQuote(value: String): String = buildString {
+internal fun jsonQuote(value: String): String = buildString {
     append('"')
     for (ch in value) {
         when (ch) {
@@ -132,6 +144,7 @@ internal fun decodeNodeBook(text: String): NodeBook {
             endpoint = obj["endpoint"] as? String ?: "",
             updatedAt = (obj["updatedAt"] as? Number)?.toLong() ?: 0L,
             latencyMs = (obj["latencyMs"] as? Number)?.toInt(),
+            protocol = (obj["protocol"] as? String)?.ifBlank { "wireguard" } ?: "wireguard",
         )
     }
     return NodeBook(

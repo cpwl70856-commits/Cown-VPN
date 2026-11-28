@@ -28,7 +28,7 @@ Go 侧 gomobile API：`pkg/wgmobile`（`ParseConf` / `BuildUAPI` / `Start` / `St
 
 主界面 `ContentView.swift` 可以：
 
-1. 粘贴或下载订阅，解析成节点列表（格式与根 README 相同；不支持 sing-box）。
+1. 粘贴或下载订阅，解析成节点列表。本阶段 iOS 仍只导入 WireGuard（格式与 Phase 1 相同）。Clash、sing-box 和 vmess 等在 Android 与桌面端导入。
 2. 选择、设为默认、删除，并记住自动重连开关。
 3. 把当前节点写成 `.conf`，用系统分享面板交给官方 WireGuard。
 4. 生成二维码，供官方 App「从二维码创建」扫描。二维码内容是完整配置，含私钥。

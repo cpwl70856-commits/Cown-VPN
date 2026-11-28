@@ -47,8 +47,10 @@ type Subscription struct {
 //     vpn://, wireguard://, wg://, or Base64 of one config / one JSON object
 //   - wireguard://privateKey@host:port?publickey=&address=&allowedips= URIs
 //
-// sing-box, Clash, Shadowsocks, VMess, Trojan, and HTML pages are rejected
-// with a Chinese error. They are not partially imported.
+// This function stays WireGuard-only. Multi-protocol subscriptions are parsed
+// by internal/node.Parse, which calls this for wg-quick documents. HTML pages
+// are rejected. Clash and sing-box documents are rejected here on purpose so
+// a WireGuard-only caller cannot mistake them for a config.
 func ParseSubscription(raw string) (*Subscription, error) {
 	text := strings.TrimSpace(strings.TrimPrefix(raw, "\uFEFF"))
 	if text == "" {

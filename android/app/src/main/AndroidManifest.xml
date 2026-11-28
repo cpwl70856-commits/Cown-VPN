@@ -39,7 +39,7 @@
             </intent-filter>
         </activity>
 
-        <!-- The tunnel AAR registers GoBackend.VpnService. Replace it with the subclass that posts the notification. -->
+        <!-- The tunnel library is still used to validate wg-quick text. Its VPN service is not the connect path. -->
         <service
             android:name="com.wireguard.android.backend.GoBackend$VpnService"
             tools:node="remove" />

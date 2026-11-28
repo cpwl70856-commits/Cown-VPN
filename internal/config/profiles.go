@@ -25,6 +25,11 @@ type ProfileMeta struct {
 	// LatencyMs is the last endpoint ICMP probe: 0 unknown, -1 no reply, >0 milliseconds.
 	// It is not a WireGuard handshake measurement.
 	LatencyMs int `json:"latency_ms,omitempty"`
+	// Protocol is empty or "wireguard" for Phase 1 profiles. Other values are
+	// multi-protocol nodes stored as JSON rather than wg-quick.
+	Protocol string `json:"protocol,omitempty"`
+	// Endpoint is host:port used for the ICMP latency probe.
+	Endpoint string `json:"endpoint,omitempty"`
 }
 
 var safeNameRe = regexp.MustCompile(`[^a-zA-Z0-9_\-\p{Han}. ]+`)
@@ -179,7 +184,103 @@ func SaveNamedProfile(id, name string, cfg *Config) (string, error) {
 	return id, saveProfileIndex(idx)
 }
 
-// LoadNamedProfile loads a profile by id.
+// LookupProfile returns a copy of the metadata and the absolute file path.
+func LookupProfile(id string) (*ProfileMeta, string, error) {
+	idx, err := LoadProfileIndex()
+	if err != nil {
+		return nil, "", err
+	}
+	dir, err := ProfilesDir()
+	if err != nil {
+		return nil, "", err
+	}
+	for i := range idx.Profiles {
+		if idx.Profiles[i].ID != id {
+			continue
+		}
+		meta := idx.Profiles[i]
+		return &meta, filepath.Join(dir, meta.File), nil
+	}
+	return nil, "", fmt.Errorf("未找到配置档案: %s", id)
+}
+
+// SaveRawProfile stores a non-WireGuard node document (JSON) in the profile index.
+func SaveRawProfile(id, name, protocol, endpoint string, body []byte) (string, error) {
+	protocol = strings.TrimSpace(protocol)
+	if protocol == "" || protocol == "wireguard" {
+		return "", fmt.Errorf("WireGuard 节点请保存为 .conf")
+	}
+	if len(bytesTrim(body)) == 0 {
+		return "", fmt.Errorf("节点内容为空")
+	}
+	name = sanitizeProfileName(name)
+	dir, err := ProfilesDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	idx, err := LoadProfileIndex()
+	if err != nil {
+		idx = &ProfileIndex{}
+	}
+	if id == "" {
+		id = newProfileID(name)
+	}
+	file := id + ".node.json"
+	found := false
+	for i := range idx.Profiles {
+		if idx.Profiles[i].ID != id {
+			continue
+		}
+		found = true
+		if idx.Profiles[i].File != "" {
+			file = idx.Profiles[i].File
+		}
+		idx.Profiles[i].Name = name
+		idx.Profiles[i].Protocol = protocol
+		idx.Profiles[i].Endpoint = strings.TrimSpace(endpoint)
+		idx.Profiles[i].File = file
+		idx.Profiles[i].UpdatedAt = time.Now()
+		break
+	}
+	path := filepath.Join(dir, file)
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		return "", err
+	}
+	if !found {
+		idx.Profiles = append(idx.Profiles, ProfileMeta{
+			ID: id, Name: name, File: file, UpdatedAt: time.Now(),
+			Protocol: protocol, Endpoint: strings.TrimSpace(endpoint),
+		})
+		if idx.DefaultID == "" {
+			idx.DefaultID = id
+		}
+	}
+	return id, saveProfileIndex(idx)
+}
+
+// SetProfileEndpoint records the host:port used for latency probes.
+func SetProfileEndpoint(id, endpoint string) error {
+	idx, err := LoadProfileIndex()
+	if err != nil {
+		return err
+	}
+	for i := range idx.Profiles {
+		if idx.Profiles[i].ID == id {
+			idx.Profiles[i].Endpoint = strings.TrimSpace(endpoint)
+			return saveProfileIndex(idx)
+		}
+	}
+	return fmt.Errorf("未找到配置档案: %s", id)
+}
+
+func bytesTrim(b []byte) []byte {
+	return []byte(strings.TrimSpace(string(b)))
+}
+
+// LoadNamedProfile loads a WireGuard profile by id.
 func LoadNamedProfile(id string) (*Config, *ProfileMeta, error) {
 	idx, err := LoadProfileIndex()
 	if err != nil {
@@ -193,6 +294,9 @@ func LoadNamedProfile(id string) (*Config, *ProfileMeta, error) {
 		p := &idx.Profiles[i]
 		if p.ID != id {
 			continue
+		}
+		if p.Protocol != "" && p.Protocol != "wireguard" {
+			return nil, nil, fmt.Errorf("节点「%s」是 %s，不是 WireGuard 配置", p.Name, p.Protocol)
 		}
 		path := filepath.Join(dir, p.File)
 		cfg, err := LoadFile(path)
@@ -259,9 +363,10 @@ func DeleteProfile(id string) error {
 	return saveProfileIndex(idx)
 }
 
-// SetDefaultProfile marks id as the default profile and mirrors it to profile.conf.
+// SetDefaultProfile marks id as the default profile.
+// WireGuard nodes are also mirrored to profile.conf. Other protocols only update the index.
 func SetDefaultProfile(id string) error {
-	cfg, meta, err := LoadNamedProfile(id)
+	meta, _, err := LookupProfile(id)
 	if err != nil {
 		return err
 	}
@@ -273,20 +378,26 @@ func SetDefaultProfile(id string) error {
 	if err := saveProfileIndex(idx); err != nil {
 		return err
 	}
-	path, err := DefaultProfilePath()
-	if err != nil {
-		return err
-	}
-	cfg.Name = meta.Name
-	if err := SaveFile(path, cfg); err != nil {
-		return err
-	}
 	s, _ := LoadSettings()
 	if s == nil {
 		s = DefaultSettings()
 	}
 	s.DefaultProfileID = id
-	s.LastProfilePath = path
+	if meta.Protocol == "" || meta.Protocol == "wireguard" {
+		cfg, _, lerr := LoadNamedProfile(id)
+		if lerr != nil {
+			return lerr
+		}
+		path, perr := DefaultProfilePath()
+		if perr != nil {
+			return perr
+		}
+		cfg.Name = meta.Name
+		if err := SaveFile(path, cfg); err != nil {
+			return err
+		}
+		s.LastProfilePath = path
+	}
 	return SaveSettings(s)
 }
 
@@ -307,8 +418,15 @@ func SetProfileLatency(id string, ms int) error {
 	return fmt.Errorf("未找到配置档案: %s", id)
 }
 
-// ExportProfile writes the profile conf to destPath.
+// ExportProfile writes a WireGuard profile to destPath.
 func ExportProfile(id, destPath string) error {
+	meta, _, err := LookupProfile(id)
+	if err != nil {
+		return err
+	}
+	if meta.Protocol != "" && meta.Protocol != "wireguard" {
+		return fmt.Errorf("该节点不是 WireGuard，无法导出 .conf")
+	}
 	cfg, _, err := LoadNamedProfile(id)
 	if err != nil {
 		return err

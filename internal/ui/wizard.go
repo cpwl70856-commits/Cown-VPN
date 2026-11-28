@@ -199,7 +199,7 @@ func (ui *clientUI) pasteConfDialog() {
 		}
 	}
 
-	hint := widget.NewLabel("支持：标准 .conf、多段 [Interface] 列表、Base64、vpn:// 与 wireguard://。不支持 sing-box / Clash。也可点「剪贴板一键导入」或「订阅链接」。")
+	hint := widget.NewLabel("支持 WireGuard、Clash YAML、sing-box JSON，以及 vmess / vless / trojan / ss / hysteria2 / socks 链接。也可点「剪贴板一键导入」或「订阅链接」。")
 	hint.Wrapping = fyne.TextWrapWord
 	content := container.NewBorder(hint, nil, nil, nil, entry)
 
@@ -226,7 +226,7 @@ func (ui *clientUI) importQRImage() {
 		path := rc.URI().Path()
 		text, err := config.DecodeQRImage(path)
 		if err != nil {
-			dialog.ShowError(fmt.Errorf("%s\n\n提示：请导出或截取清晰的 WireGuard 配置二维码（PNG/JPEG）。桌面端不打开摄像头。", errs.Friendly(err)), ui.win)
+			dialog.ShowError(fmt.Errorf("%s\n\n提示：请导出或截取清晰的节点二维码（PNG/JPEG）。桌面端不打开摄像头。", errs.Friendly(err)), ui.win)
 			ui.appendLog("error", "二维码导入失败: "+err.Error())
 			return
 		}

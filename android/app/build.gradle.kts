@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val libboxAar = file("libs/libbox.aar")
+
 android {
     namespace = "com.user.mywgclient"
     compileSdk = 35
@@ -40,6 +42,15 @@ android {
     lint {
         disable += "GradleDependency"
     }
+    sourceSets {
+        getByName("main") {
+            if (libboxAar.exists()) {
+                java.srcDir("src/libbox/java")
+            } else {
+                java.srcDir("src/nolibbox/java")
+            }
+        }
+    }
 }
 
 dependencies {
@@ -51,5 +62,9 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("org.yaml:snakeyaml:2.2")
+    if (libboxAar.exists()) {
+        implementation(files(libboxAar))
+    }
     testImplementation("junit:junit:4.13.2")
 }

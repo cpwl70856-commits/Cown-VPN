@@ -43,7 +43,7 @@ struct ContentView: View {
                 Section("添加节点") {
                     Button("粘贴配置") { showPaste = true }
                     Button("订阅链接") { showSubscribe = true }
-                    Text("支持 wg-quick、多段配置、Base64、vpn:// 和 wireguard://。不支持 sing-box、Clash 或其他代理协议。订阅只从你填写的地址下载。")
+                    Text("本阶段 iOS 仍导入 WireGuard：wg-quick、多段配置、Base64、vpn:// 和 wireguard://。多协议订阅请用 Android 或桌面端。订阅只从你填写的地址下载。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

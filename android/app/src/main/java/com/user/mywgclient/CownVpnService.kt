@@ -4,65 +4,89 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
-import android.content.pm.ServiceInfo
+import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import com.wireguard.android.backend.GoBackend
+import java.util.concurrent.Executors
 
 /**
- * [GoBackend.VpnService] plus an ongoing notification. GoBackend still creates the TUN,
- * protects its sockets, and runs wireguard-go. This subclass only owns the foreground
- * notification required while that tunnel is up.
+ * VPN service for the sing-box engine. libbox opens the TUN through
+ * [SingBoxRuntime]; this class owns the foreground notification and the
+ * [VpnService.Builder] session. It does not start a second WireGuard tunnel.
  */
-class CownVpnService : GoBackend.VpnService() {
+class CownVpnService : VpnService() {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
 
     @Volatile
     private var destroyed = false
 
     @Volatile
-    private var connectedLabel: String? = null
+    var tunFd: ParcelFileDescriptor? = null
 
     override fun onCreate() {
         createNotificationChannel()
-        // Promote before super.onCreate() completes GoBackend's service future, so setState
-        // cannot establish the TUN before the notification is posted.
-        startInForeground(connectedLabel ?: getString(R.string.notif_connecting))
+        startInForeground(getString(R.string.notif_connecting))
         instance = this
         super.onCreate()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startInForeground(connectedLabel ?: getString(R.string.notif_connecting))
-        super.onStartCommand(intent, flags, startId)
-        // Always-on is disabled, and a killed process cannot rebuild the tunnel.
-        // Do not let the system restart this service into a notification with no tunnel.
+        startInForeground(getString(R.string.notif_connecting))
+        if (intent?.action == ACTION_STOP) {
+            stopEngine()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val config = try {
+            java.io.File(filesDir, "singbox.json").readText()
+        } catch (_: Exception) {
+            ""
+        }
+        io.execute {
+            val error = SingBoxRuntime.start(this, config)
+            mainHandler.post {
+                if (destroyed) return@post
+                if (error != null) {
+                    TunnelController.noteEngineFailure(error)
+                    stopSelf()
+                } else {
+                    TunnelController.noteEngineUp()
+                    startInForeground(getString(R.string.notif_connected, "sing-box"))
+                }
+            }
+        }
         return START_NOT_STICKY
     }
 
     override fun onRevoke() {
         TunnelController.noteRevoked()
         TunnelState.message.postValue(getString(R.string.vpn_revoked))
+        stopEngine()
         super.onRevoke()
     }
 
     override fun onDestroy() {
         destroyed = true
         if (instance === this) instance = null
-        connectedLabel = null
+        stopEngine()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
 
-    fun showConnected(address: String) {
-        val text = getString(R.string.notif_connected, address)
-        connectedLabel = text
-        mainHandler.post {
-            if (!destroyed) startInForeground(text)
+    fun protectSocket(fd: Int): Boolean = protect(fd)
+
+    private fun stopEngine() {
+        SingBoxRuntime.stop()
+        try {
+            tunFd?.close()
+        } catch (_: Exception) {
         }
+        tunFd = null
     }
 
     private fun createNotificationChannel() {
@@ -89,7 +113,7 @@ class CownVpnService : GoBackend.VpnService() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
         val foregroundType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
+            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
         } else {
             0
         }
@@ -105,14 +129,11 @@ class CownVpnService : GoBackend.VpnService() {
     }
 
     companion object {
+        const val ACTION_STOP = "com.user.mywgclient.STOP"
         private const val CHANNEL_ID = "cown_vpn"
         private const val NOTIF_ID = 1
 
         @Volatile
-        private var instance: CownVpnService? = null
-
-        fun showConnected(address: String) {
-            instance?.showConnected(address)
-        }
+        var instance: CownVpnService? = null
     }
 }

@@ -37,10 +37,12 @@ go build -o bin/mywgserver ./cmd/server
 ### 3. 配置（任选一种）
 
 1. **快速向导**（Endpoint + 服务器公钥 + 本机私钥）
-2. **剪贴板一键导入** / **粘贴配置…** / **拖放 `.conf`**
+2. **剪贴板一键导入** / **粘贴配置…** / **拖放 `.conf` / `.json` / `.yaml`**
 3. **导入二维码图片…**（桌面端不打开摄像头，导入 PNG/JPEG/GIF）
-4. **导入 .conf…**
+4. **导入文件…**
 5. **订阅链接…**（只向该 URL 发 GET，不把内容转给其他服务）
+
+界面顶部可以在**简单模式**和**高级模式**之间切换。连接使用 sing-box（见下文「sing-box 从哪里来」）。
 
 每次导入都会**新增节点**，不会覆盖已有节点。可选：点 **测试配置**（只验证握手，**不**安装 `0.0.0.0/0` 路由）。
 
@@ -103,6 +105,8 @@ Listen Port 留空由系统分配，或关掉占用该 UDP 端口的进程。
 
 ## 权限与路由
 
+桌面客户端的连接由 sing-box 的 TUN `auto_route` 完成。下表里的 UAPI 路由仍用于测试服务器，以及界面上的「测试 TUN」。
+
 | 系统 | 要求 |
 |------|------|
 | Linux | root 或 `CAP_NET_ADMIN` |
@@ -113,13 +117,59 @@ Listen Port 留空由系统分配，或关掉占用该 UDP 端口的进程。
 |------|------|
 | **分流** | 仅为 AllowedIPs 中非默认网段加路由 |
 | **全局** | UAPI `0.0.0.0/0`，OS 侧 `0.0.0.0/1` + `128.0.0.0/1`（便于安全拆除） |
-| **测试配置** | 不安装 OS 路由，握手后拆除 |
+| **测试配置** | 桌面端运行 `sing-box check`，不打开隧道 |
 
 配置目录：`~/.config/mywgclient/`（`settings.json`、`profiles/`、`profiles.json`、`profile.conf`、`feedback.log`）。节点配置只写在这个目录，不要提交真实 `.conf`。
 
 ### 订阅与导入格式
 
-本阶段只解析 WireGuard，不解析 sing-box、Clash、Shadowsocks、VMess、Trojan。无法识别时界面给出中文错误。
+导入在本机完成，订阅正文不会发给第三方。无法识别或缺少字段时界面给出中文错误。
+
+| 格式 | 说明 |
+|------|------|
+| 标准 wg-quick | 一个 `[Interface]` + `[Peer]`。WireGuard 节点会生成 sing-box 的 `wireguard` **endpoint** |
+| 配置列表 | 多段配置连在一起，每段以 `[Interface]` 开头。紧挨着上面的注释行当作节点名 |
+| Base64 | 整段正文可以是 wg-quick，也可以是一行一个分享链接 |
+| 分享链接 | `vmess://`、`vless://`、`trojan://`、`ss://`、`hysteria2://` / `hy2://`、`socks://` / `socks5://`，以及原来的 `vpn://`、`wireguard://`、`wg://` |
+| Clash YAML | `proxies` 里的 ss、vmess、vless、trojan、hysteria2、wireguard、socks5。`ssr`、`snell`、`tuic`、带 `plugin` 的 ss、以及 `grpc` 等传输会拒绝 |
+| sing-box JSON | `outbounds` 和 `endpoints`。WireGuard 读 endpoint，也接受旧的 wireguard outbound 字段并转成 endpoint |
+
+支持的常见字段：服务器、端口、uuid、密码、加密方式（ss 的 aes-gcm / chacha20-ietf-poly1305 / 2022-blake3）、tcp 与 ws、TLS、Reality 的 public key 与 short id、VLESS 的 `xtls-rprx-vision`。缺字段或不支持的协议不会被当成节点。
+
+### 简单模式和高级模式
+
+桌面和 Android 都可以切换。
+
+- **简单模式**：一键连接。节点里如果有 ICMP 延迟，选最快的；否则用默认节点，再否则用当前选中的节点。代理节点会放进一个 sing-box selector，默认就是选中的那个。WireGuard 单独生成 endpoint，避免同时打开多张网卡。
+- **高级模式**：完整节点列表，手动选择、重命名、删除、设默认、测延迟、编辑配置、看日志和路由规则。
+
+分流：WireGuard 只路由 AllowedIPs 里不是 `0.0.0.0/0` 的网段；其他协议绕过局域网。全局：流量进入所选节点。
+
+### sing-box 从哪里来
+
+版本是 **1.14.6**（2026-11-28 的最新稳定版。1.15.0-alpha 是预发布，没有采用）。仓库不提交 sing-box 二进制或 libbox.aar。
+
+桌面客户端执行本机的 `sing-box run`。查找顺序：环境变量 `COWN_SINGBOX`、`~/.config/mywgclient/bin/sing-box`、`PATH`。安装官方发布包：
+
+```bash
+./scripts/fetch-sing-box.sh
+```
+
+没有找到程序时，连接失败并提示上述路径，**不会**悄悄退回 wireguard-go。测试服务器 `cmd/server` 仍然是 wireguard-go。桌面「测试配置」运行 `sing-box check`，不打开隧道。「测试 TUN」仍只检查本进程能不能创建网卡。
+
+Android 在 `libbox.aar` 存在时用 `Libbox.setup` 和 `CommandServer.startOrReloadService`，由 `VpnService` 的 `openTun` 建立 TUN。获取 AAR（需要 Go、Android SDK 和 NDK，产物被 gitignore）：
+
+```bash
+./android/scripts/fetch_libbox.sh
+```
+
+没有 AAR 时应用仍能编译和管理节点，连接会提示先运行脚本。官方 `com.wireguard.android:tunnel` 只用来校验 wg-quick，不再调用 `GoBackend.setState`。
+
+iOS 本阶段仍是节点管理、导出 `.conf` / 二维码，并用官方 WireGuard 打开。多协议导入在 Android 和桌面。
+
+### 订阅与导入格式（WireGuard 细节）
+
+下面这些 WireGuard 细节仍然有效。
 
 | 格式 | 说明 |
 |------|------|
@@ -144,11 +194,11 @@ diag.DefaultReporter = myReporter{}
 
 ## Android
 
-用 Android Studio 打开 **`android/`** 目录（或在该目录执行 `./gradlew assembleDebug testDebugUnitTest`）。Gradle 会拉取 `com.wireguard.android:tunnel:1.0.20260102`，**不需要** Go、gomobile、NDK，也不需要 `./android/scripts/build_aar.sh`。
+用 Android Studio 打开 **`android/`** 目录（或在该目录执行 `./gradlew assembleDebug testDebugUnitTest`）。Gradle 会拉取 `com.wireguard.android:tunnel` 做 wg-quick 校验。连接需要 `libbox.aar` 时运行 `./android/scripts/fetch_libbox.sh`，不要把 AAR 放进 git。没有 AAR 也可以编译、导入节点和跑单元测试。详见 [android/README.md](android/README.md)。
 
-界面流程是：粘贴 / 文件 / 扫码 / 订阅 → 节点列表 → 选择 → 连接。连接使用当前节点，没有当前节点时用默认节点。节点存在应用私有目录 `nodes.json`，并且和 `last.conf` 一样不参与备份。详见 [android/README.md](android/README.md)。
+界面可以在简单模式和高级模式之间切换。简单模式一键连接；高级模式保留节点列表。节点存在应用私有目录 `nodes.json`，不参与备份。
 
-iOS 本阶段是节点管理加导出：生成 `.conf`、二维码，并用系统分享或 `wireguard://` 打开官方 WireGuard。完整 Network Extension 仍是未签名骨架。见 [platforms/ios/README.md](platforms/ios/README.md)。
+iOS 本阶段仍是节点管理加导出：生成 `.conf`、二维码，并用系统分享或 `wireguard://` 打开官方 WireGuard。完整 Network Extension 仍是未签名骨架，本阶段不做签名。见 [platforms/ios/README.md](platforms/ios/README.md)。
 
 ## 开发
 

@@ -35,7 +35,7 @@ func (nopReporter) Submit(Report) {}
 // PresharedKey, or the full wg-quick document; Record redacts those before Submit.
 var DefaultReporter Reporter = nopReporter{}
 
-var secretLine = regexp.MustCompile(`(?i)(PrivateKey|PresharedKey)\s*=\s*\S+`)
+var secretLine = regexp.MustCompile(`(?i)(PrivateKey|PresharedKey)\s*=\s*\S+|"(private_key|pre_shared_key|password)"\s*:\s*"[^"]*"`)
 
 // Redact removes private key material from a message that might be logged.
 func Redact(message string) string {

@@ -9,6 +9,7 @@ internal data class ParsedNode(
     val name: String,
     val configText: String,
     val endpoint: String,
+    val protocol: String = "wireguard",
 )
 
 internal sealed class SubscriptionResult {
@@ -25,11 +26,9 @@ internal sealed class SubscriptionResult {
  * Local parser for the formats documented in the README.
  * Nothing in the text is sent off the device.
  *
- * Supported: one wg-quick file, several wg-quick files (a comment immediately
- * above `[Interface]` is the node name), a Base64 body, a line list of
- * `vpn://` / `wireguard://` / `wg://` / Base64, and
- * `wireguard://privateKey@host:port?publickey=&address=&allowedips=`.
- * sing-box, Clash, Shadowsocks and HTML are rejected.
+ * Supported: Phase 1 WireGuard text, Clash YAML proxies, sing-box JSON,
+ * and vmess / vless / trojan / ss / hysteria2 / socks links. The body stays
+ * on device.
  */
 internal fun parseSubscription(raw: String): SubscriptionResult {
     var text = raw.trim().removePrefix("\uFEFF").trim()
@@ -43,9 +42,8 @@ internal fun parseSubscription(raw: String): SubscriptionResult {
         if (htmlLike(text)) return SubscriptionResult.Err("订阅返回了网页而不是配置。请检查链接是否正确，或该地址是否需要登录。")
     }
     text = stripWrappedConfPrefix(text)
-    if (clashOrSingBox(text) && !hasInterface(text)) {
-        return SubscriptionResult.Err("不支持该订阅格式（疑似 sing-box 或 Clash）。本阶段仅支持 WireGuard 配置列表与标准 wg-quick 文本，不会解析 sing-box。")
-    }
+    if (isClashText(text)) return parseClashText(text)
+    if (isJsonText(text)) return parseJsonSubscription(text)
     val blocks = splitWgBlocks(text)
     if (blocks.isNotEmpty()) return nodesFromBlocks(blocks)
     return parseLineList(text)
@@ -77,13 +75,6 @@ private fun nodesFromBlocks(blocks: List<WgBlock>): SubscriptionResult {
 private fun parseLineList(text: String): SubscriptionResult {
     val lines = contentLines(text)
     if (lines.isEmpty()) return SubscriptionResult.Err("订阅内容为空")
-    for (line in lines) {
-        unsupportedScheme(line)?.let { scheme ->
-            return SubscriptionResult.Err(
-                "不支持该订阅格式（检测到 $scheme://）。本阶段仅支持 WireGuard 配置列表、标准 wg-quick 文本、Base64，以及 vpn:// / wireguard:// 链接。不支持 sing-box、Clash 或其他代理协议。",
-            )
-        }
-    }
     if (lines.size > MAX_SUBSCRIPTION_NODES) return SubscriptionResult.Err("订阅节点过多（超过 128 个）")
     val nodes = mutableListOf<ParsedNode>()
     var skipped = 0
@@ -112,6 +103,7 @@ private fun parseOneShare(line: String, index: Int): SubscriptionResult {
     val text = line.trim()
     val lower = text.lowercase()
     if (lower.startsWith("vpn://")) return parseOneShare(text.substring("vpn://".length).trim(), index)
+    parseKnownShare(text)?.let { return it }
     if (lower.startsWith("wireguard://") || lower.startsWith("wg://")) return parseWgUri(text, index)
     if (hasInterface(text)) {
         val (node, error) = acceptConf(text, "", index)
@@ -197,13 +189,13 @@ private fun parseWgJson(text: String, fragment: String, index: Int): Subscriptio
         parseJsonValue(text) as? Map<*, *>
     } catch (_: Exception) {
         null
-    } ?: return SubscriptionResult.Err("不支持该订阅格式（无法识别的 JSON）。本阶段不解析 sing-box。")
+    } ?: return SubscriptionResult.Err("订阅 JSON 无效")
     val lower = mutableMapOf<String, Any>()
     for ((key, value) in obj) {
         if (key is String && value != null) lower[key.lowercase().replace("-", "_")] = value
     }
-    if (lower.containsKey("outbounds") || lower.containsKey("inbounds") || lower.containsKey("proxies")) {
-        return SubscriptionResult.Err("不支持该订阅格式（疑似 sing-box 或 Clash）。本阶段仅支持 WireGuard 配置列表与标准 wg-quick 文本，不会解析 sing-box。")
+    if (lower.containsKey("outbounds") || lower.containsKey("endpoints") || lower.containsKey("protocol")) {
+        return parseJsonSubscription(text)
     }
     val priv = jsonString(lower, "private_key", "privatekey")
     val pub = jsonString(lower, "peer_public_key", "public_key", "publickey", "peerpublickey")
@@ -234,7 +226,7 @@ private fun parseWgJson(text: String, fragment: String, index: Int): Subscriptio
     return if (node == null) SubscriptionResult.Err(error ?: "无法解析") else SubscriptionResult.Ok(listOf(node), 0, "")
 }
 
-private fun acceptConf(text: String, preferredName: String, index: Int): Pair<ParsedNode?, String?> {
+internal fun acceptConf(text: String, preferredName: String, index: Int): Pair<ParsedNode?, String?> {
     val normalized = stripWgQuickDirectives(text.trim())
     if (!hasPeer(normalized)) return null to "至少需要一个 [Peer]"
     return when (val inspection = inspectConfig(normalized)) {
@@ -256,7 +248,7 @@ private fun failureMessage(failure: ConfigFailure): String = when (failure) {
     is ConfigFailure.Invalid -> failure.detail
 }
 
-private fun buildWgQuick(
+internal fun buildWgQuick(
     priv: String,
     address: String,
     dns: String,
@@ -353,14 +345,14 @@ private fun stripWrappedConfPrefix(text: String): String {
     return text
 }
 
-private fun unwrapOuterBase64(text: String): String? {
+internal fun unwrapOuterBase64(text: String): String? {
     if (text.contains('[') || text.contains("://")) return null
     val compact = text.filter { !it.isWhitespace() }
     if (compact.length < 24 || compact.contains("://") || !base64Like(compact)) return null
     val decoded = decodeBase64Loose(compact)?.trim() ?: return null
     if (decoded.isEmpty() || decoded.contains('\u0000')) return null
     val low = decoded.lowercase()
-    if (low.contains("[interface]") || low.contains("wireguard://") || low.contains("vpn://") || low.contains("wg://") || decoded.startsWith("{")) {
+    if (low.contains("[interface]") || decoded.contains("://") || low.contains("proxies:") || decoded.startsWith("{") || decoded.startsWith("[")) {
         return decoded
     }
     return null
@@ -371,7 +363,7 @@ private fun base64Like(s: String): Boolean {
     return s.all { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' || it == '-' || it == '_' }
 }
 
-private fun decodeBase64Loose(raw: String): String? {
+internal fun decodeBase64Loose(raw: String): String? {
     if (raw.isEmpty()) return null
     var s = raw.replace('-', '+').replace('_', '/')
     s += when (s.length % 4) {
@@ -408,7 +400,7 @@ private fun endpointName(endpoint: String, index: Int): String {
 }
 
 /** Percent-decoding that keeps `+` intact. URLDecoder would turn a WireGuard key's `+` into a space. */
-private fun decodeURIComponent(raw: String): String {
+internal fun decodeURIComponent(raw: String): String {
     val out = java.io.ByteArrayOutputStream()
     var i = 0
     while (i < raw.length) {

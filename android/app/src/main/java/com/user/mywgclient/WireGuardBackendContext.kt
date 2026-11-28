@@ -6,8 +6,8 @@ import android.content.Intent
 import com.wireguard.android.backend.GoBackend
 
 /**
- * GoBackend starts [GoBackend.VpnService] by class name. Redirect that explicit start to
- * [CownVpnService], which posts the foreground notification and then delegates to GoBackend.
+ * Phase 1 redirected GoBackend's service lookup. Connect now starts sing-box inside
+ * [CownVpnService]. This wrapper is unused and is not a second VPN path.
  */
 internal class WireGuardBackendContext(base: Context) : ContextWrapper(base.applicationContext) {
     override fun startService(service: Intent): android.content.ComponentName? {

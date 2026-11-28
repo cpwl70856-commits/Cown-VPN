@@ -45,9 +45,8 @@ class NodeManagementTest {
             PublicKey = $PUB
             AllowedIPs = 0.0.0.0/0
             """.trimIndent() to "密钥无效",
-            "ss://YWVzLTI1Ni1nY206cGFzcw==@1.2.3.4:8388#hk" to "不支持该订阅格式",
             """{"outbounds":[{"type":"wireguard","private_key":"abc"}]}""" to "sing-box",
-            "proxies:\n  - name: a\n    type: wireguard\n" to "sing-box",
+            "proxies:\n  - name: a\n    type: wireguard\n" to "缺少字段",
             "<!DOCTYPE html><html><body>login</body></html>" to "网页",
         )
         for ((input, want) in cases) {
@@ -107,6 +106,43 @@ class NodeManagementTest {
         assertEquals(1, parsed.nodes.size)
         assertEquals(1, parsed.skipped)
         assertTrue(parsed.skipReason.contains("密钥无效"))
+    }
+
+    @Test
+    fun multiProtocolParseAndSingBoxConfig() {
+        val ss = parseSubscription("ss://YWVzLTI1Ni1nY206cGFzcw==@1.2.3.4:8388#hk") as SubscriptionResult.Ok
+        assertEquals("shadowsocks", ss.nodes[0].protocol)
+        assertEquals("1.2.3.4:8388", ss.nodes[0].endpoint)
+        val generated = renderSingBox(
+            WgNode("1", ss.nodes[0].name, ss.nodes[0].configText, ss.nodes[0].endpoint, 0L, null, ss.nodes[0].protocol),
+            "split",
+        )
+        assertTrue(generated.contains("\"type\":\"shadowsocks\"") || generated.contains("\"type\": \"shadowsocks\""))
+        assertTrue(generated.contains("10.0.0.0/8"))
+
+        val clash = parseSubscription("proxies:\n  - name: ss1\n    type: ss\n    server: 9.9.9.9\n    port: 8388\n    cipher: aes-256-gcm\n    password: pass\n  - name: bad\n    type: ssr\n    server: 1.1.1.1\n    port: 1\n") as SubscriptionResult.Ok
+        assertEquals(1, clash.nodes.size)
+        assertEquals(1, clash.skipped)
+        assertTrue(clash.skipReason.contains("不支持的协议"))
+
+        val ssr = parseSubscription("ssr://example")
+        assertTrue((ssr as SubscriptionResult.Err).message.contains("不支持的协议"))
+        val badYaml = parseSubscription("proxies: [\n  -")
+        assertTrue((badYaml as SubscriptionResult.Err).message.contains("YAML"))
+        val emptyJson = parseSubscription("{\"outbounds\":[]}")
+        assertTrue((emptyJson as SubscriptionResult.Err).message.contains("没有可用节点"))
+
+        val book = NodeBook(
+            nodes = listOf(
+                WgNode("slow", "慢", "a", "a:1", 0L, 40, "vmess"),
+                WgNode("fast", "快", "b", "b:1", 0L, 9, "trojan"),
+                WgNode("def", "默认", "c", "c:1", 0L, null, "wireguard"),
+            ),
+            defaultId = "def",
+            selectedId = "slow",
+        )
+        assertEquals("fast", book.simplePick()?.id)
+        assertEquals("def", book.copy(nodes = book.nodes.map { it.copy(latencyMs = null) }).simplePick()?.id)
     }
 
     @Test

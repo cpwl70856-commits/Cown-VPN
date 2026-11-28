@@ -106,6 +106,24 @@ class MainActivity : AppCompatActivity() {
         }
         TunnelState.stats.observe(this) { binding.stats.text = it.orEmpty() }
         TunnelState.message.observe(this) { binding.message.text = it.orEmpty() }
+        TunnelState.log.observe(this) { binding.logView.text = it.orEmpty() }
+
+        binding.modeSimple.setOnClickListener {
+            UiMode.setSimple(this, true)
+            render()
+        }
+        binding.modeAdvanced.setOnClickListener {
+            UiMode.setSimple(this, false)
+            render()
+        }
+        binding.viewConfig.setOnClickListener { showGenerated("config") }
+        binding.viewRoute.setOnClickListener { showGenerated("route") }
+        binding.editNode.setOnClickListener { editSelected() }
+        binding.routeMode.setOnClickListener {
+            val next = if (UiMode.route(this) == "global") "split" else "global"
+            UiMode.setRoute(this, next)
+            render()
+        }
 
         binding.autoReconnect.setOnCheckedChangeListener { _, checked ->
             if (rendering) return@setOnCheckedChangeListener
@@ -135,16 +153,27 @@ class MainActivity : AppCompatActivity() {
 
     private fun render() {
         val book = NodeStore.load(this)
+        val simple = UiMode.isSimple(this)
         rendering = true
         binding.autoReconnect.isChecked = book.autoReconnect
         rendering = false
-        binding.empty.visibility = if (book.nodes.isEmpty()) android.view.View.VISIBLE else android.view.View.GONE
+        binding.modeHint.text = getString(if (simple) R.string.mode_simple_hint else R.string.mode_advanced_hint)
+        binding.routeMode.text = getString(if (UiMode.route(this) == "global") R.string.route_global else R.string.route_split)
+        val picked = if (simple) book.simplePick() else book.selectedOrDefault()
+        if (picked != null && simple) {
+            binding.modeHint.text = getString(R.string.mode_simple_hint) + "\n" +
+                picked.name + " · " + picked.protocol + " · " + picked.endpoint.ifBlank { "—" }
+        }
+        binding.advancedTools.visibility = if (simple) android.view.View.GONE else android.view.View.VISIBLE
+        binding.logView.visibility = if (simple) android.view.View.GONE else android.view.View.VISIBLE
+        binding.nodeScroll.visibility = if (simple) android.view.View.GONE else android.view.View.VISIBLE
+        binding.empty.visibility = if (!simple && book.nodes.isEmpty()) android.view.View.VISIBLE else android.view.View.GONE
         binding.nodeList.removeAllViews()
         val stroke = (2 * resources.displayMetrics.density).toInt()
         for (node in book.nodes) {
             val row = ItemNodeBinding.inflate(layoutInflater, binding.nodeList, false)
             row.name.text = node.name
-            row.endpoint.text = node.endpoint.ifBlank { "—" }
+            row.endpoint.text = (if (node.protocol == "wireguard") "" else node.protocol + " · ") + node.endpoint.ifBlank { "—" }
             val badges = buildList {
                 if (node.id == book.selectedId) add("当前")
                 if (node.id == book.defaultId) add("默认")
@@ -193,12 +222,16 @@ class MainActivity : AppCompatActivity() {
             TunnelController.enqueueDisconnect(this)
             return
         }
-        val node = NodeStore.load(this).selectedOrDefault()
+        val book = NodeStore.load(this)
+        val node = if (UiMode.isSimple(this)) book.simplePick() else book.selectedOrDefault()
         if (node == null) {
             showError("connect", getString(R.string.err_no_node))
             return
         }
-        if (!validate(node.configText, announce = false)) return
+        if (UiMode.isSimple(this)) {
+            NodeStore.save(this, book.withSelected(node.id))
+        }
+        if (!validateNode(node, announce = false)) return
         ConfStore.write(this, node.configText)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -222,9 +255,13 @@ class MainActivity : AppCompatActivity() {
     private fun startTunnel() {
         TunnelState.status.value = "connecting"
         TunnelState.message.value = ""
-        val text = NodeStore.load(this).selectedOrDefault()?.configText
-            ?: ConfStore.read(this).orEmpty()
-        TunnelController.enqueueConnect(this, text)
+        val book = NodeStore.load(this)
+        val node = if (UiMode.isSimple(this)) book.simplePick() else book.selectedOrDefault()
+        if (node == null) {
+            showError("connect", getString(R.string.err_no_node))
+            return
+        }
+        TunnelController.enqueueConnect(this, node)
     }
 
     private fun validateSelected(announce: Boolean) {
@@ -233,7 +270,75 @@ class MainActivity : AppCompatActivity() {
             showError("import", getString(R.string.err_no_node))
             return
         }
-        validate(node.configText, announce)
+        validateNode(node, announce)
+    }
+
+    private fun validateNode(node: WgNode, announce: Boolean): Boolean {
+        if (node.protocol != "wireguard") {
+            return try {
+                renderSingBox(node, UiMode.route(this), listOf(node))
+                if (announce) show(node.protocol + " · " + node.endpoint.ifBlank { "—" })
+                true
+            } catch (error: Exception) {
+                showError("import", error.message ?: getString(R.string.err_invalid, ""))
+                false
+            }
+        }
+        return validate(node.configText, announce)
+    }
+
+    private fun showGenerated(kind: String) {
+        val node = NodeStore.load(this).selectedOrDefault()
+        if (node == null) {
+            showError("import", getString(R.string.err_no_node))
+            return
+        }
+        val json = try {
+            renderSingBox(node, UiMode.route(this), listOf(node))
+        } catch (error: Exception) {
+            showError("import", error.message ?: "配置无效")
+            return
+        }
+        val text = if (kind == "route") json.substringAfter("\"route\"").take(1200) else json
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (kind == "route") R.string.action_view_route else R.string.action_view_config)
+            .setMessage(text)
+            .setPositiveButton(R.string.action_ok, null)
+            .show()
+    }
+
+    private fun editSelected() {
+        val node = NodeStore.load(this).selectedOrDefault() ?: run {
+            showError("import", getString(R.string.err_no_node))
+            return
+        }
+        askText(getString(R.string.edit_title), getString(R.string.edit_hint), multiline = true, initial = node.configText) { text ->
+            when (val parsed = parseSubscription(text)) {
+                is SubscriptionResult.Err -> showError("import", parsed.message)
+                is SubscriptionResult.Ok -> {
+                    if (parsed.nodes.size != 1) {
+                        showError("import", "请一次编辑一个节点")
+                        return@askText
+                    }
+                    val incoming = parsed.nodes[0]
+                    val book = NodeStore.load(this)
+                    val updated = book.nodes.map {
+                        if (it.id == node.id) {
+                            it.copy(
+                                name = incoming.name.ifBlank { it.name },
+                                configText = incoming.configText,
+                                endpoint = incoming.endpoint,
+                                protocol = incoming.protocol,
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                    NodeStore.save(this, book.copy(nodes = updated))
+                    render()
+                }
+            }
+        }
     }
 
     private fun validate(text: String, announce: Boolean): Boolean {

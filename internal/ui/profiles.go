@@ -11,6 +11,7 @@ import (
 
 	"github.com/user/mywgclient/internal/config"
 	"github.com/user/mywgclient/internal/errs"
+	"github.com/user/mywgclient/internal/node"
 )
 
 func (ui *clientUI) refreshProfileSelect() {
@@ -47,6 +48,7 @@ func (ui *clientUI) refreshProfileSelect() {
 	ui.profileSelect.Options = names
 	ui.profileSelect.SetSelected(selected)
 	ui.profileSelect.Refresh()
+	ui.refreshCurrentNode()
 }
 
 func (ui *clientUI) onProfileSelected(name string) {
@@ -68,57 +70,54 @@ func (ui *clientUI) onProfileSelected(name string) {
 	if id == "" || id == ui.activeProfile {
 		return
 	}
-	cfg, meta, err := config.LoadNamedProfile(id)
+	n, err := node.Load(id)
 	if err != nil {
 		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 		return
 	}
 	ui.rememberSelection(id)
-	ui.applyConfig(cfg)
-	ui.appendLog("info", "已切换节点: "+meta.Name)
+	ui.showNode(n)
+	ui.appendLog("info", "已切换节点: "+n.Name)
 }
 
 func (ui *clientUI) loadInitialProfile() {
 	_ = config.EnsureMigratedProfile()
 	ui.refreshProfileSelect()
 	if ui.settings != nil && ui.settings.SelectedProfileID != "" {
-		cfg, meta, err := config.LoadNamedProfile(ui.settings.SelectedProfileID)
+		n, err := node.Load(ui.settings.SelectedProfileID)
 		if err == nil {
-			ui.rememberSelection(meta.ID)
-			ui.applyConfig(cfg)
+			ui.rememberSelection(ui.settings.SelectedProfileID)
+			ui.showNode(n)
 			ui.refreshProfileSelect()
-			ui.appendLog("info", "已加载上次选择的节点: "+meta.Name)
+			ui.appendLog("info", "已加载上次选择的节点: "+n.Name)
 			return
 		}
 	}
 	if ui.settings != nil && ui.settings.DefaultProfileID != "" {
-		cfg, meta, err := config.LoadNamedProfile(ui.settings.DefaultProfileID)
-		if err == nil {
-			ui.rememberSelection(meta.ID)
-			ui.applyConfig(cfg)
+		if n, err := node.Load(ui.settings.DefaultProfileID); err == nil {
+			ui.rememberSelection(ui.settings.DefaultProfileID)
+			ui.showNode(n)
 			ui.refreshProfileSelect()
-			ui.appendLog("info", "已加载默认节点: "+meta.Name)
+			ui.appendLog("info", "已加载默认节点: "+n.Name)
 			return
 		}
 	}
 	list, defID, _ := config.ListProfiles()
 	if defID != "" {
-		cfg, meta, err := config.LoadNamedProfile(defID)
-		if err == nil {
-			ui.rememberSelection(meta.ID)
-			ui.applyConfig(cfg)
+		if n, err := node.Load(defID); err == nil {
+			ui.rememberSelection(defID)
+			ui.showNode(n)
 			ui.refreshProfileSelect()
-			ui.appendLog("info", "已加载默认节点: "+meta.Name)
+			ui.appendLog("info", "已加载默认节点: "+n.Name)
 			return
 		}
 	}
 	if len(list) > 0 {
-		cfg, meta, err := config.LoadNamedProfile(list[0].ID)
-		if err == nil {
-			ui.rememberSelection(meta.ID)
-			ui.applyConfig(cfg)
+		if n, err := node.Load(list[0].ID); err == nil {
+			ui.rememberSelection(list[0].ID)
+			ui.showNode(n)
 			ui.refreshProfileSelect()
-			ui.appendLog("info", "已加载节点: "+meta.Name)
+			ui.appendLog("info", "已加载节点: "+n.Name)
 			return
 		}
 	}
@@ -248,9 +247,9 @@ func (ui *clientUI) showProfileManager() {
 				}
 				_, def, _ := config.ListProfiles()
 				if def != "" {
-					if cfg, meta, lerr := config.LoadNamedProfile(def); lerr == nil {
-						ui.rememberSelection(meta.ID)
-						ui.applyConfig(cfg)
+					if n, lerr := node.Load(def); lerr == nil {
+						ui.rememberSelection(def)
+						ui.showNode(n)
 					}
 				}
 			}
@@ -284,31 +283,27 @@ func (ui *clientUI) showProfileManager() {
 		if id == "" {
 			return
 		}
-		cfg, meta, err := config.LoadNamedProfile(id)
+		n, err := node.Load(id)
 		if err != nil {
 			dialog.ShowError(err, ui.win)
 			return
 		}
 		ui.rememberSelection(id)
-		ui.applyConfig(cfg)
+		ui.showNode(n)
 		ui.refreshProfileSelect()
-		ui.appendLog("info", "已切换节点: "+meta.Name)
+		ui.appendLog("info", "已切换节点: "+n.Name)
 	})
 	latencyBtn := widget.NewButton("测试延迟", func() {
 		id := idByLabel[sel.Selected]
 		if id == "" {
 			return
 		}
-		cfg, meta, err := config.LoadNamedProfile(id)
+		n, err := node.Load(id)
 		if err != nil {
 			dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 			return
 		}
-		endpoint := ""
-		if peer := cfg.PrimaryPeer(); peer != nil {
-			endpoint = peer.Endpoint
-		}
-		ui.probeProfile(id, meta.Name, endpoint)
+		ui.probeProfile(id, n.Name, n.Endpoint())
 	})
 
 	body := container.NewVBox(
