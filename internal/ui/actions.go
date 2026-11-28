@@ -183,6 +183,7 @@ func (ui *clientUI) testConfig() {
 		err := engine.Check(text)
 		fyne.Do(func() {
 			if err != nil {
+				diag.Record(diag.Category("connect", err.Error()), err.Error())
 				ui.appendLog("error", "测试配置失败: "+err.Error())
 				dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 				return

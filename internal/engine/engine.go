@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +23,25 @@ import (
 // MissingBinaryError is shown when connect cannot find sing-box.
 // There is no silent fallback to wireguard-go: that would be a second VPN path.
 func MissingBinaryError() error {
-	return fmt.Errorf("未找到 sing-box %s。请运行 scripts/fetch-sing-box.sh，或把官方 sing-box 放到 PATH / ~/.config/mywgclient/bin/sing-box。WireGuard 节点会作为 sing-box endpoint 连接，不会再单独拉起 wireguard-go。", node.SingBoxVersion)
+	return errors.New(missingBinaryMessage(""))
+}
+
+func missingBinaryMessage(prefix string) string {
+	msg := fmt.Sprintf("未找到 sing-box %s，暂时无法连接。\n\n"+
+		"请在仓库根目录运行：\n"+
+		"  ./scripts/fetch-sing-box.sh\n\n"+
+		"也可以把官方程序放到下面任一位置，然后重新打开客户端：\n"+
+		"• ~/.config/mywgclient/bin/sing-box（Windows 文件名是 sing-box.exe）\n"+
+		"• PATH 里的 sing-box\n"+
+		"• 环境变量 COWN_SINGBOX（完整路径。Windows 请指向 sing-box.exe）\n\n"+
+		"Windows 不能用上面的脚本自动安装。请下载官方 zip：\n"+
+		"  https://github.com/SagerNet/sing-box/releases/download/v%s/sing-box-%s-windows-amd64.zip\n"+
+		"解压后设置 COWN_SINGBOX。不会改用 wireguard-go。",
+		node.SingBoxVersion, node.SingBoxVersion, node.SingBoxVersion)
+	if prefix == "" {
+		return msg
+	}
+	return prefix + "\n\n" + msg
 }
 
 // Session is one sing-box run process.
@@ -41,18 +60,27 @@ func FindBinary() (string, error) {
 		if fileExists(p) {
 			return p, nil
 		}
-		return "", MissingBinaryError()
+		return "", errors.New(missingBinaryMessage("环境变量 COWN_SINGBOX 指向的文件不存在：" + p))
 	}
 	if dir, err := config.ConfigDir(); err == nil {
-		candidate := filepath.Join(dir, "bin", "sing-box")
-		if fileExists(candidate) {
-			return candidate, nil
+		for _, name := range binaryNames() {
+			candidate := filepath.Join(dir, "bin", name)
+			if fileExists(candidate) {
+				return candidate, nil
+			}
 		}
 	}
 	if p, err := exec.LookPath("sing-box"); err == nil {
 		return p, nil
 	}
 	return "", MissingBinaryError()
+}
+
+func binaryNames() []string {
+	if runtime.GOOS == "windows" {
+		return []string{"sing-box.exe", "sing-box"}
+	}
+	return []string{"sing-box"}
 }
 
 // Start runs `sing-box run` with configJSON. It does not install routes itself;

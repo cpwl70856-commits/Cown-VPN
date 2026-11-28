@@ -24,6 +24,36 @@ func TestRedactHidesPrivateKey(t *testing.T) {
 	}
 }
 
+func TestCategoryAndRedactSetupErrors(t *testing.T) {
+	msg := "未找到 sing-box 1.14.6\n请运行 ./scripts/fetch-sing-box.sh\n或设置 COWN_SINGBOX"
+	if Category("connect", msg) != "missing-binary" {
+		t.Fatal(Category("connect", msg))
+	}
+	parsed := "已尝试解析 Clash YAML：节点「甲」缺少字段：uuid（协议 vmess）"
+	if Category("import", parsed) != "parse" {
+		t.Fatal(Category("import", parsed))
+	}
+	if Category("subscription", "订阅地址为空") != "subscription" {
+		t.Fatal(Category("subscription", "订阅地址为空"))
+	}
+	if Category("connect", "连接失败：超时") != "connect" {
+		t.Fatal(Category("connect", "连接失败：超时"))
+	}
+	const key = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk="
+	hidden := Redact("wireguard://" + key + "@vpn.example.com:51820?password=secret")
+	if strings.Contains(hidden, key) || strings.Contains(hidden, "password=secret") {
+		t.Fatal(hidden)
+	}
+	field := Redact("节点缺少字段：private_key")
+	if !strings.Contains(field, "private_key") || strings.Contains(field, "已隐藏") {
+		t.Fatal(field)
+	}
+	full := Redact(`{"outbounds":[{"type":"shadowsocks","password":"secret"}]}`)
+	if strings.Contains(full, "secret") || strings.Contains(full, "outbounds") {
+		t.Fatal(full)
+	}
+}
+
 func TestRecordWritesRedactedLog(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)

@@ -29,14 +29,29 @@ func Parse(raw string) (*Subscription, error) {
 	}
 	switch {
 	case isClash(text):
-		return parseClash(text)
+		sub, err := parseClash(text)
+		return sub, withFormat("Clash YAML", err)
 	case isJSON(text):
-		return parseJSON(text)
+		sub, err := parseJSON(text)
+		return sub, withFormat("sing-box JSON", err)
 	case hasInterface(text):
-		return fromWGSubscription(text)
+		sub, err := fromWGSubscription(text)
+		return sub, withFormat("WireGuard（wg-quick）", err)
 	default:
-		return parseLines(text)
+		sub, err := parseLines(text)
+		return sub, withFormat("分享链接", err)
 	}
+}
+
+func withFormat(format string, err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "已尝试解析") {
+		return err
+	}
+	return fmt.Errorf("已尝试解析 %s：%s", format, msg)
 }
 
 func normalize(raw string) (string, error) {
@@ -109,7 +124,7 @@ func parseLines(text string) (*Subscription, error) {
 		if err != nil {
 			out.Skipped++
 			if out.SkipReason == "" {
-				out.SkipReason = err.Error()
+				out.SkipReason = withFormat(shareFormat(line), err).Error()
 			}
 			continue
 		}
@@ -126,6 +141,36 @@ func parseLines(text string) (*Subscription, error) {
 		return nil, fmt.Errorf("无法解析订阅：%s", reason)
 	}
 	return out, nil
+}
+
+func shareFormat(line string) string {
+	lower := strings.ToLower(strings.TrimSpace(line))
+	switch {
+	case strings.HasPrefix(lower, "vmess://"):
+		return "vmess://"
+	case strings.HasPrefix(lower, "vless://"):
+		return "vless://"
+	case strings.HasPrefix(lower, "trojan://"):
+		return "trojan://"
+	case strings.HasPrefix(lower, "ss://"):
+		return "ss://"
+	case strings.HasPrefix(lower, "hysteria2://"), strings.HasPrefix(lower, "hy2://"):
+		return "hysteria2://"
+	case strings.HasPrefix(lower, "socks5://"), strings.HasPrefix(lower, "socks://"):
+		return "socks://"
+	case strings.HasPrefix(lower, "ssr://"):
+		return "ssr://"
+	case strings.HasPrefix(lower, "snell://"):
+		return "snell://"
+	case strings.HasPrefix(lower, "tuic://"):
+		return "tuic://"
+	case strings.HasPrefix(lower, "hysteria://"):
+		return "hysteria://"
+	case strings.HasPrefix(lower, "wireguard://"), strings.HasPrefix(lower, "wg://"):
+		return "wireguard://"
+	default:
+		return "分享链接"
+	}
 }
 
 func parseShare(line string, index int) (*Node, error) {
@@ -203,7 +248,7 @@ func parseClash(text string) (*Subscription, error) {
 		if err != nil {
 			out.Skipped++
 			if out.SkipReason == "" {
-				out.SkipReason = err.Error()
+				out.SkipReason = withFormat("Clash YAML", err).Error()
 			}
 			continue
 		}
@@ -412,7 +457,7 @@ func objectsToNodes(items []any) (*Subscription, error) {
 		if err != nil {
 			out.Skipped++
 			if out.SkipReason == "" {
-				out.SkipReason = err.Error()
+				out.SkipReason = withFormat("sing-box JSON", err).Error()
 			}
 			continue
 		}
@@ -573,11 +618,11 @@ func parseVMess(line string) (*Node, error) {
 	payload, name := splitFragment(line[len("vmess://"):])
 	decoded, err := decodeBase64(strings.Join(strings.Fields(payload), ""))
 	if err != nil {
-		return nil, fmt.Errorf("订阅 JSON 无效")
+		return nil, fmt.Errorf("vmess 链接的 JSON 无效（需要 Base64 JSON，字段 add、port、id）")
 	}
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(decoded), &doc); err != nil {
-		return nil, fmt.Errorf("订阅 JSON 无效")
+		return nil, fmt.Errorf("vmess 链接的 JSON 无效（需要字段 add、port、id）")
 	}
 	if name == "" {
 		name = str(doc, "ps", "remarks")
@@ -679,12 +724,12 @@ func decodeSS(rest string) (method, password, host string, port int, err error) 
 		if decErr != nil {
 			decoded, decErr = url.PathUnescape(user)
 			if decErr != nil {
-				return "", "", "", 0, fmt.Errorf("无法解析 Shadowsocks 链接")
+				return "", "", "", 0, fmt.Errorf("Shadowsocks（ss://）链接无效：用户信息需要是 method:password")
 			}
 		}
 		method, password, ok := strings.Cut(decoded, ":")
 		if !ok || method == "" || password == "" {
-			return "", "", "", 0, fmt.Errorf("无法解析 Shadowsocks 链接")
+			return "", "", "", 0, fmt.Errorf("Shadowsocks（ss://）链接缺少字段：method 或 password")
 		}
 		host, port, err = splitEndpoint(hostport)
 		if err != nil {
@@ -694,15 +739,15 @@ func decodeSS(rest string) (method, password, host string, port int, err error) 
 	}
 	decoded, decErr := decodeBase64(rest)
 	if decErr != nil {
-		return "", "", "", 0, fmt.Errorf("无法解析 Shadowsocks 链接")
+		return "", "", "", 0, fmt.Errorf("Shadowsocks（ss://）链接无效：整段需要是 Base64 的 method:password@host:port")
 	}
 	method, rest2, ok := strings.Cut(decoded, ":")
 	if !ok {
-		return "", "", "", 0, fmt.Errorf("无法解析 Shadowsocks 链接")
+		return "", "", "", 0, fmt.Errorf("Shadowsocks（ss://）链接缺少字段：method")
 	}
 	password, hostport, ok := strings.Cut(rest2, "@")
 	if !ok {
-		return "", "", "", 0, fmt.Errorf("无法解析 Shadowsocks 链接")
+		return "", "", "", 0, fmt.Errorf("Shadowsocks（ss://）链接缺少字段：server（需要 method:password@host:port）")
 	}
 	host, port, err = splitEndpoint(hostport)
 	if err != nil {

@@ -2,13 +2,34 @@
 
 Android Studio 工程。连接走 sing-box 1.14.6 的 libbox：`VpnService` 实现 `PlatformInterface.openTun`，`CommandServer.startOrReloadService` 启动隧道。WireGuard 节点会写成 sing-box 的 wireguard endpoint。官方库 `com.wireguard.android:tunnel` 仍用来校验 wg-quick 文本，不再调用 `GoBackend.setState`，避免和 libbox 各开一条 VPN。
 
-`libbox.aar` 不在仓库里。没有它时工程可以编译，连接会提示先获取 AAR：
+`libbox.aar` 不在仓库里。没有它时工程可以编译、管理节点、跑单元测试。连接会显示可复制的命令，并说明生成后要重新编译安装：
 
 ```bash
+# 仓库根目录
 ./android/scripts/fetch_libbox.sh
+
+# 或在 android/ 目录
+./gradlew fetchLibbox
 ```
 
-脚本需要 Go 1.25+、Android SDK 和 NDK，并执行 sing-box 的 `go run ./cmd/internal/build_libbox -target android`。产物写入 `android/app/libs/libbox.aar`，该路径已被 gitignore。官方 Release 不附带这个 AAR。
+脚本在下载前检查这些环境，缺什么会一起说明：
+
+| 环境 | 要求 |
+|------|------|
+| Go | 1.26 或更新（sing-box 1.14.6 的 `go.mod`。1.25 不够编译这个版本） |
+| Java | OpenJDK 17（`java -version` 含 `openjdk 17`） |
+| Android SDK | `ANDROID_HOME`，且已接受许可（`licenses/android-sdk-license`） |
+| NDK | 优先 `$ANDROID_HOME/ndk/28.0.13004108`，或 `ANDROID_NDK_HOME` |
+| gomobile / gobind | 在 `$(go env GOPATH)/bin`，版本 `github.com/sagernet/gomobile@v0.1.12` |
+
+```bash
+go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.12
+go install github.com/sagernet/gomobile/cmd/gobind@v0.1.12
+export PATH="$(go env GOPATH)/bin:$PATH"
+gomobile init
+```
+
+产物写入 `android/app/libs/libbox.aar`，该路径已被 gitignore。官方 Release 不附带这个 AAR。Gradle Sync 和构建如果发现文件不存在，会打印同样的中文说明，**不会让构建失败**。写好 AAR 后要重新 Sync 并重新安装，否则应用仍走没有 libbox 的代码。
 
 ## 构建
 
@@ -29,10 +50,10 @@ Gradle 会从 Maven Central 下载 `com.wireguard.android:tunnel:1.0.20260102`�
 流程：添加节点 → 在列表里选择 → 连接。
 
 - **导入**：粘贴文本、选择文件、扫描二维码，或填写订阅 URL。已有的粘贴和文件导入还在，只是结果会进入节点列表，而不是只留在一个文本框里。
-- **订阅**：应用只向你填写的 http/https 地址发 GET（`User-Agent: CownVPN/0.1`），不把正文转发到别的服务。支持的格式见仓库根目录 README。不支持的协议会显示中文错误。
-- **模式**：简单模式一键连接（有延迟数据时选最快节点，否则默认节点，再否则当前节点）。高级模式保留节点列表，并可以查看 sing-box 配置、路由规则、日志，以及编辑当前节点。
+- **订阅**：应用只向你填写的 http/https 地址发 GET（`User-Agent: CownVPN/0.1`），不把正文转发到别的服务。支持的格式见仓库根目录 README。失败时会写明尝试的格式（Clash YAML、sing-box JSON、分享链接或 wg-quick）和缺少的字段。
+- **模式**：按钮会标出当前是简单模式还是高级模式。简单模式一键连接（有延迟数据时选最快节点，否则默认节点，再否则当前节点）。高级模式保留节点列表，并可以查看 sing-box 配置、路由规则、日志，以及编辑当前节点。已连接时切换模式，下次连接才生效。点连接后，状态会写上节点名、协议和分流/全局。
 - **节点**：列表里可以查看、选择、重命名、删除、设为默认、测试延迟。点卡片在已连接时会先断开再连到新节点。「选择」只改当前节点。
-- **连接**：简单模式用自动选择的节点，高级模式用当前节点，没有当前节点时用默认节点。先请求通知权限（Android 13+），再 `VpnService.prepare`。用户同意后，前台服务启动 libbox。没有 `libbox.aar` 时这里失败，并说明如何运行 `fetch_libbox.sh`。
+- **连接**：简单模式用自动选择的节点，高级模式用当前节点，没有当前节点时用默认节点。先请求通知权限（Android 13+），再 `VpnService.prepare`。用户同意后，前台服务启动 libbox。没有 `libbox.aar` 时这里失败，提示运行 `./android/scripts/fetch_libbox.sh` 或 `./gradlew fetchLibbox`，并说明要重新编译安装。节点列表仍然可用。
 - **验证**：用 `com.wireguard.config.Config.parse` 检查密钥、Address、DNS、AllowedIPs、Endpoint。`Table`、`PreUp`、`PostUp`、`PreDown`、`PostDown`、`SaveConfig` 会在解析前去掉，因为 Android 的路由来自 AllowedIPs。
 - **延迟**：对 Endpoint 主机执行 `/system/bin/ping -c 1 -W 2`。这不是 WireGuard 握手，也不读取私钥。没有 ICMP 回复时显示「无响应」，不代表节点一定连不上。
 - **自动重连**：打开开关后，只有隧道曾经连上、之后又意外断开时才会重试当前节点（或默认节点），间隔 3 秒，最多 5 次。点「断开」或系统撤销 VPN（`onRevoke`）不会重连。
@@ -43,7 +64,7 @@ Gradle 会从 Maven Central 下载 `com.wireguard.android:tunnel:1.0.20260102`�
 
 ## 以后接入调试上报
 
-错误会调用 `Feedback.record`。它把脱敏后的一行写到 `feedback.log`，再交给 `Feedback.reporter`。默认 reporter 不上传。要接自动调试，在进程启动时赋值：
+连接失败、解析失败、以及缺少 libbox，都会调用 `Feedback.record`。解析失败的类别是 `parse`，缺少 AAR 是 `missing-aar`。它把脱敏后的一行写到 `feedback.log`，再交给 `Feedback.reporter`。默认 reporter 不上传。要接自动调试，在进程启动时赋值：
 
 ```kotlin
 Feedback.reporter = FeedbackReporter { report ->

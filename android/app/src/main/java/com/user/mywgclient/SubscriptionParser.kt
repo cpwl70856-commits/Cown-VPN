@@ -42,11 +42,23 @@ internal fun parseSubscription(raw: String): SubscriptionResult {
         if (htmlLike(text)) return SubscriptionResult.Err("订阅返回了网页而不是配置。请检查链接是否正确，或该地址是否需要登录。")
     }
     text = stripWrappedConfPrefix(text)
-    if (isClashText(text)) return parseClashText(text)
-    if (isJsonText(text)) return parseJsonSubscription(text)
+    if (isClashText(text)) return tagFormat("Clash YAML", parseClashText(text))
+    if (isJsonText(text)) return tagFormat("sing-box JSON", parseJsonSubscription(text))
     val blocks = splitWgBlocks(text)
-    if (blocks.isNotEmpty()) return nodesFromBlocks(blocks)
-    return parseLineList(text)
+    if (blocks.isNotEmpty()) return tagFormat("WireGuard（wg-quick）", nodesFromBlocks(blocks))
+    return tagFormat("分享链接", parseLineList(text))
+}
+
+private fun withFormat(format: String, message: String): String {
+    if (message.contains("已尝试解析")) return message
+    return "已尝试解析 $format：$message"
+}
+
+private fun tagFormat(format: String, result: SubscriptionResult): SubscriptionResult = when (result) {
+    is SubscriptionResult.Err -> SubscriptionResult.Err(withFormat(format, result.message))
+    is SubscriptionResult.Ok -> result.copy(
+        skipReason = if (result.skipReason.isBlank()) "" else withFormat(format, result.skipReason),
+    )
 }
 
 private data class WgBlock(val name: String, val body: String)

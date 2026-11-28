@@ -44,6 +44,7 @@ func Run() {
 		ui.setupTray()
 		ui.setupDragDrop()
 		ui.appendLog("info", "就绪。简单模式一键连接；高级模式可管理节点、查看日志和路由。导入支持 WireGuard、Clash、sing-box 和常见分享链接。")
+		ui.noteMissingEngine()
 		ui.refreshPrivilegeBanner()
 		_ = config.EnsureMigratedProfile()
 		ui.loadInitialProfile()
@@ -117,6 +118,7 @@ type clientUI struct {
 	sessionStatus tunnel.Status
 	engineSess    *engine.Session
 	modeSelect    *widget.Select
+	modeNote      *widget.Label
 	pageHost      *fyne.Container
 	simpleBody    fyne.CanvasObject
 	advancedBody  fyne.CanvasObject
@@ -368,6 +370,9 @@ func (ui *clientUI) build() fyne.CanvasObject {
 		ui.modeSelect.SetSelected("高级模式")
 	}
 	ui.modeSelect.OnChanged = ui.onUIMode
+	ui.modeNote = widget.NewLabel("")
+	ui.modeNote.Wrapping = fyne.TextWrapWord
+	ui.refreshModeNote()
 	ui.pageHost = container.NewMax(ui.simpleBody)
 	ui.applyPage()
 	ui.refreshCurrentNode()
@@ -380,6 +385,7 @@ func (ui *clientUI) build() fyne.CanvasObject {
 				ui.connectBtn,
 			),
 			header,
+			ui.modeNote,
 			ui.currentNode,
 			widget.NewSeparator(),
 		),
@@ -657,7 +663,7 @@ func (ui *clientUI) toggleConnect() {
 
 	n, err := ui.nodeForConnect()
 	if err != nil {
-		diag.Record("connect", err.Error())
+		diag.Record(diag.Category("connect", err.Error()), err.Error())
 		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 		ui.appendLog("error", "校验失败: "+err.Error())
 		return
@@ -688,12 +694,20 @@ func (ui *clientUI) beginConnect(n *node.Node, isReconnect bool) {
 		text, genErr = node.Generate(n, modeName)
 	}
 	if genErr != nil {
-		diag.Record("connect", genErr.Error())
+		diag.Record(diag.Category("connect", genErr.Error()), genErr.Error())
 		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(genErr)), ui.win)
 		ui.appendLog("error", "生成配置失败: "+genErr.Error())
 		return
 	}
 	ui.setStatus(tunnel.StatusConnecting)
+	name := strings.TrimSpace(n.Name)
+	if name == "" {
+		name = n.Endpoint()
+	}
+	if name == "" {
+		name = "当前节点"
+	}
+	ui.statusLabel.SetText(fmt.Sprintf("正在连接 %s（%s，%s）…", name, n.Protocol, modeLabel(mode)))
 	target := n.Endpoint()
 	if target == "" {
 		target = n.Name
@@ -714,7 +728,7 @@ func (ui *clientUI) beginConnect(n *node.Node, isReconnect bool) {
 				}
 				ui.setStatus(tunnel.StatusDisconnected)
 				friendly := errs.Friendly(err)
-				diag.Record("connect", err.Error())
+				diag.Record(diag.Category("connect", err.Error()), err.Error())
 				ui.appendLog("error", "连接失败: "+err.Error())
 				if !isReconnect {
 					dialog.ShowError(fmt.Errorf("%s", friendly), ui.win)
@@ -860,7 +874,7 @@ func (ui *clientUI) watchEngine(n *node.Node) {
 							}
 							next, err := ui.nodeForConnect()
 							if err != nil {
-								diag.Record("reconnect", err.Error())
+								diag.Record(diag.Category("reconnect", err.Error()), err.Error())
 								ui.appendLog("error", "自动重连失败: "+err.Error())
 								return
 							}

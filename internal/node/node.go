@@ -210,31 +210,28 @@ func (n *Node) Validate() error {
 	case ProtocolSOCKS:
 		return n.validateProxy(false, false)
 	case "":
-		return fmt.Errorf("节点「%s」缺少字段：protocol", n.displayName())
+		return n.missing("protocol")
 	default:
 		return fmt.Errorf("不支持的协议：%s", n.Protocol)
 	}
 }
 
 func (n *Node) validateWG() error {
-	if n.WG == nil {
-		return fmt.Errorf("节点「%s」缺少字段：private_key", n.displayName())
-	}
-	if strings.TrimSpace(n.WG.PrivateKey) == "" {
-		return fmt.Errorf("节点「%s」缺少字段：private_key", n.displayName())
+	if n.WG == nil || strings.TrimSpace(n.WG.PrivateKey) == "" {
+		return n.missing("private_key")
 	}
 	if _, err := crypto.ParseKey(n.WG.PrivateKey); err != nil {
 		return fmt.Errorf("WireGuard 密钥无效（private_key）")
 	}
 	if len(n.WG.Address) == 0 || strings.TrimSpace(n.WG.Address[0]) == "" {
-		return fmt.Errorf("节点「%s」缺少字段：address", n.displayName())
+		return n.missing("address")
 	}
 	if len(n.WG.Peers) == 0 {
-		return fmt.Errorf("节点「%s」缺少字段：peers", n.displayName())
+		return n.missing("peers")
 	}
 	for i, p := range n.WG.Peers {
 		if strings.TrimSpace(p.PublicKey) == "" {
-			return fmt.Errorf("节点「%s」缺少字段：public_key", n.displayName())
+			return n.missing("public_key")
 		}
 		if _, err := crypto.ParseKey(p.PublicKey); err != nil {
 			return fmt.Errorf("WireGuard 密钥无效（public_key）")
@@ -245,31 +242,42 @@ func (n *Node) validateWG() error {
 			}
 		}
 		if strings.TrimSpace(p.Address) == "" || p.Port <= 0 || p.Port > 65535 {
-			return fmt.Errorf("节点「%s」缺少字段：server", n.displayName())
+			return n.missing("server")
 		}
 		if len(p.AllowedIPs) == 0 {
-			return fmt.Errorf("节点「%s」缺少字段：allowed_ips", n.displayName())
+			return n.missing("allowed_ips")
 		}
 		_ = i
 	}
 	return nil
 }
 
+func (n *Node) missing(field string) error {
+	return fmt.Errorf("节点「%s」缺少字段：%s（协议 %s）", n.displayName(), field, n.protocolLabel())
+}
+
+func (n *Node) protocolLabel() string {
+	if n == nil || strings.TrimSpace(string(n.Protocol)) == "" {
+		return "未知"
+	}
+	return string(n.Protocol)
+}
+
 func (n *Node) validateProxy(needUUID, needPassword bool) error {
 	if strings.TrimSpace(n.Server) == "" {
-		return fmt.Errorf("节点「%s」缺少字段：server", n.displayName())
+		return n.missing("server")
 	}
 	if n.Port <= 0 || n.Port > 65535 {
-		return fmt.Errorf("节点「%s」缺少字段：port", n.displayName())
+		return n.missing("port")
 	}
 	if needUUID && strings.TrimSpace(n.UUID) == "" {
-		return fmt.Errorf("节点「%s」缺少字段：uuid", n.displayName())
+		return n.missing("uuid")
 	}
 	if needPassword && strings.TrimSpace(n.Password) == "" {
-		return fmt.Errorf("节点「%s」缺少字段：password", n.displayName())
+		return n.missing("password")
 	}
 	if n.Protocol == ProtocolShadowsocks && strings.TrimSpace(n.Method) == "" {
-		return fmt.Errorf("节点「%s」缺少字段：method", n.displayName())
+		return n.missing("method")
 	}
 	if n.Protocol == ProtocolShadowsocks {
 		if !supportedSSMethod(n.Method) {
@@ -290,7 +298,7 @@ func (n *Node) validateProxy(needUUID, needPassword bool) error {
 		return fmt.Errorf("节点「%s」的 flow %s 暂不支持", n.displayName(), n.Flow)
 	}
 	if n.RealityPublicKey != "" && strings.TrimSpace(n.SNI) == "" && strings.TrimSpace(n.Host) == "" && strings.TrimSpace(n.Server) == "" {
-		return fmt.Errorf("节点「%s」缺少字段：sni", n.displayName())
+		return n.missing("sni")
 	}
 	if n.Protocol == ProtocolHysteria2 && n.Obfs != "" && n.Obfs != "salamander" {
 		return fmt.Errorf("节点「%s」的混淆方式 %s 暂不支持", n.displayName(), n.Obfs)

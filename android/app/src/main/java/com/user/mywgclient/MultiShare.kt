@@ -32,10 +32,10 @@ internal fun parseKnownShare(line: String): SubscriptionResult? {
         lower.startsWith("ss://") -> parseSs(line.trim())
         lower.startsWith("hysteria2://") || lower.startsWith("hy2://") -> parseHy2(line.trim())
         lower.startsWith("socks://") || lower.startsWith("socks5://") -> parseSocks(line.trim())
-        lower.startsWith("ssr://") -> SubscriptionResult.Err("不支持的协议：ssr")
-        lower.startsWith("snell://") -> SubscriptionResult.Err("不支持的协议：snell")
-        lower.startsWith("tuic://") -> SubscriptionResult.Err("不支持的协议：tuic")
-        lower.startsWith("hysteria://") -> SubscriptionResult.Err("不支持的协议：hysteria")
+        lower.startsWith("ssr://") -> SubscriptionResult.Err("不支持的协议：ssr（格式 ssr://）")
+        lower.startsWith("snell://") -> SubscriptionResult.Err("不支持的协议：snell（格式 snell://）")
+        lower.startsWith("tuic://") -> SubscriptionResult.Err("不支持的协议：tuic（格式 tuic://）")
+        lower.startsWith("hysteria://") -> SubscriptionResult.Err("不支持的协议：hysteria（格式 hysteria://，不是 hysteria2）")
         else -> null
     }
 }
@@ -44,8 +44,8 @@ internal fun parseClashText(text: String): SubscriptionResult {
     val doc = try {
         Yaml().load(text) as? Map<*, *>
     } catch (_: Exception) {
-        return SubscriptionResult.Err("订阅 YAML 无效")
-    } ?: return SubscriptionResult.Err("订阅 YAML 无效")
+        return SubscriptionResult.Err("订阅 YAML 无效（需要 proxies 列表）")
+    } ?: return SubscriptionResult.Err("订阅 YAML 无效（需要 proxies 列表）")
     val proxies = stringKeyMap(doc)["proxies"] as? List<*> ?: return SubscriptionResult.Err("订阅里没有可用节点")
     if (proxies.isEmpty()) return SubscriptionResult.Err("订阅里没有可用节点")
     if (proxies.size > MAX_SUBSCRIPTION_NODES) return SubscriptionResult.Err("订阅节点过多（超过 128 个）")
@@ -135,7 +135,7 @@ private fun singBoxObject(map: Map<String, Any?>, index: Int): SubscriptionResul
             val node = proxyFromMap(map, index, kind)
             checkedShare(node)
         }
-        else -> SubscriptionResult.Err("不支持的协议：$kind")
+        else -> SubscriptionResult.Err("不支持的协议：$kind（格式 sing-box JSON）")
     }
 }
 
@@ -161,15 +161,15 @@ private fun clashProxy(map: Map<String, Any?>, index: Int): SubscriptionResult {
         "hysteria2", "hy2" -> checkedShare(Share(name, "hysteria2", textOf(map, "server"), intOf(map, "port"), password = textOf(map, "password", "auth"), sni = textOf(map, "sni"), tls = true, insecure = boolOf(map, "skip-cert-verify"), obfs = textOf(map, "obfs"), obfsPassword = textOf(map, "obfs-password")))
         "socks", "socks5" -> checkedShare(Share(name, "socks", textOf(map, "server"), intOf(map, "port"), username = textOf(map, "username"), password = textOf(map, "password")))
         "wireguard" -> clashWireGuard(name, map)
-        "ssr", "snell", "tuic", "hysteria" -> SubscriptionResult.Err("不支持的协议：$kind")
-        "" -> SubscriptionResult.Err("节点「$name」缺少字段：type")
-        else -> SubscriptionResult.Err("不支持的协议：$kind")
+        "ssr", "snell", "tuic", "hysteria" -> SubscriptionResult.Err("不支持的协议：$kind（格式 Clash YAML）")
+        "" -> SubscriptionResult.Err("节点「$name」缺少字段：type（格式 Clash YAML）")
+        else -> SubscriptionResult.Err("不支持的协议：$kind（格式 Clash YAML）")
     }
 }
 
 private fun clashWireGuard(name: String, map: Map<String, Any?>): SubscriptionResult {
     val ip = textOf(map, "ip", "ipv4", "address", "local_address")
-    if (ip.isEmpty()) return SubscriptionResult.Err("节点「$name」缺少字段：address")
+    if (ip.isEmpty()) return SubscriptionResult.Err("节点「$name」缺少字段：address（格式 Clash YAML，协议 wireguard）")
     val allowed = textList(map, "allowed-ips", "allowed_ips").ifEmpty { "0.0.0.0/0" }
     val conf = buildWgQuick(
         priv = textOf(map, "private-key", "private_key"),
@@ -260,7 +260,7 @@ private fun singBoxWireGuard(map: Map<String, Any?>, index: Int): SubscriptionRe
         if (key.isNotEmpty() && key.length < 40) {
             return SubscriptionResult.Err("sing-box 配置无效：WireGuard 密钥无效（private_key）")
         }
-        return SubscriptionResult.Err("节点「$name」缺少字段：peers")
+        return SubscriptionResult.Err("节点「$name」缺少字段：peers（格式 sing-box JSON，协议 wireguard）")
     }
     val peer = stringKeyMap(peers.first() as? Map<*, *> ?: return SubscriptionResult.Err("订阅 JSON 无效"))
     val addresses = textList(map, "address", "local_address")
@@ -323,12 +323,13 @@ private fun checkedShare(share: Share): SubscriptionResult {
 
 private fun parseVmess(line: String): SubscriptionResult {
     val (payload, nameFromLink) = splitHash(line.removePrefix("vmess://").removePrefix("VMESS://"))
-    val decoded = decodeBase64Loose(payload.filter { !it.isWhitespace() }) ?: return SubscriptionResult.Err("订阅 JSON 无效")
+    val decoded = decodeBase64Loose(payload.filter { !it.isWhitespace() })
+        ?: return SubscriptionResult.Err("vmess 链接的 JSON 无效（需要 Base64 JSON，字段 add、port、id）")
     val obj = try {
         parseJsonValue(decoded) as? Map<*, *>
     } catch (_: Exception) {
         null
-    } ?: return SubscriptionResult.Err("订阅 JSON 无效")
+    } ?: return SubscriptionResult.Err("vmess 链接的 JSON 无效（需要字段 add、port、id）")
     val map = stringKeyMap(obj)
     val name = nameFromLink.ifBlank { textOf(map, "ps", "remarks") }.ifBlank { "vmess" }
     val tls = textOf(map, "tls").equals("tls", ignoreCase = true)
@@ -401,17 +402,19 @@ private fun parseSs(line: String): SubscriptionResult {
     val hostport: String
     val at = rest.lastIndexOf('@')
     if (at > 0) {
-        decodedUser = decodeBase64Loose(rest.substring(0, at)) ?: return SubscriptionResult.Err("无法解析 Shadowsocks 链接")
+        decodedUser = decodeBase64Loose(rest.substring(0, at))
+            ?: return SubscriptionResult.Err("Shadowsocks（ss://）链接无效：用户信息需要是 method:password")
         hostport = rest.substring(at + 1)
     } else {
-        val whole = decodeBase64Loose(rest) ?: return SubscriptionResult.Err("无法解析 Shadowsocks 链接")
+        val whole = decodeBase64Loose(rest)
+            ?: return SubscriptionResult.Err("Shadowsocks（ss://）链接无效：整段需要是 Base64 的 method:password@host:port")
         val at2 = whole.lastIndexOf('@')
-        if (at2 <= 0) return SubscriptionResult.Err("无法解析 Shadowsocks 链接")
+        if (at2 <= 0) return SubscriptionResult.Err("Shadowsocks（ss://）链接缺少字段：server（需要 method:password@host:port）")
         decodedUser = whole.substring(0, at2)
         hostport = whole.substring(at2 + 1)
     }
     val colon = decodedUser.indexOf(':')
-    if (colon <= 0) return SubscriptionResult.Err("无法解析 Shadowsocks 链接")
+    if (colon <= 0) return SubscriptionResult.Err("Shadowsocks（ss://）链接缺少字段：method 或 password")
     val method = decodedUser.substring(0, colon)
     val password = decodedUser.substring(colon + 1)
     val hp = splitHostPort(hostport) ?: return SubscriptionResult.Err("节点「shadowsocks」缺少字段：server")
@@ -467,10 +470,11 @@ private fun parseUserUri(
     val main = if (qIdx >= 0) noHash.substring(0, qIdx) else noHash
     val query = if (qIdx >= 0) parseQueryLoose(noHash.substring(qIdx + 1)) else emptyMap()
     val at = main.lastIndexOf('@')
-    if (at <= 0) return SubscriptionResult.Err("无法解析分享链接")
+    if (at <= 0) return SubscriptionResult.Err("无法解析 $scheme 链接：缺少 user@host:port")
     val user = decodeURIComponent(main.substring(0, at))
-    val hp = splitHostPort(decodeURIComponent(main.substring(at + 1))) ?: return SubscriptionResult.Err("节点缺少字段：server")
-    if (user.isBlank()) return SubscriptionResult.Err("无法解析分享链接")
+    val hp = splitHostPort(decodeURIComponent(main.substring(at + 1)))
+        ?: return SubscriptionResult.Err("节点缺少字段：server（格式 $scheme://）")
+    if (user.isBlank()) return SubscriptionResult.Err("无法解析 $scheme 链接：用户信息为空")
     return build(user, hp.first, hp.second, query, name)
 }
 
@@ -500,14 +504,14 @@ internal data class Share(
 ) {
     fun validate(): String? {
         val label = name.ifBlank { "未命名" }
-        if (server.isBlank()) return "节点「$label」缺少字段：server"
-        if (port !in 1..65535) return "节点「$label」缺少字段：port"
+        if (server.isBlank()) return "节点「$label」缺少字段：server（协议 $protocol）"
+        if (port !in 1..65535) return "节点「$label」缺少字段：port（协议 $protocol）"
         when (protocol) {
-            "vmess", "vless" -> if (uuid.isBlank()) return "节点「$label」缺少字段：uuid"
-            "trojan", "hysteria2" -> if (password.isBlank()) return "节点「$label」缺少字段：password"
+            "vmess", "vless" -> if (uuid.isBlank()) return "节点「$label」缺少字段：uuid（协议 $protocol）"
+            "trojan", "hysteria2" -> if (password.isBlank()) return "节点「$label」缺少字段：password（协议 $protocol）"
             "shadowsocks" -> {
-                if (method.isBlank()) return "节点「$label」缺少字段：method"
-                if (password.isBlank()) return "节点「$label」缺少字段：password"
+                if (method.isBlank()) return "节点「$label」缺少字段：method（协议 $protocol）"
+                if (password.isBlank()) return "节点「$label」缺少字段：password（协议 $protocol）"
                 if (!supportedMethod(method)) return "节点「$label」的加密方式 $method 暂不支持"
             }
         }

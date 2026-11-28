@@ -138,6 +138,9 @@ class MainActivity : AppCompatActivity() {
         binding.validateConf.setOnClickListener { validateSelected(announce = true) }
         binding.connect.setOnClickListener { onConnectClicked() }
         render()
+        if (!SingBoxRuntime.available) {
+            showError("missing-aar", LibboxSetup.missingMessage())
+        }
     }
 
     override fun onResume() {
@@ -157,13 +160,19 @@ class MainActivity : AppCompatActivity() {
         rendering = true
         binding.autoReconnect.isChecked = book.autoReconnect
         rendering = false
-        binding.modeHint.text = getString(if (simple) R.string.mode_simple_hint else R.string.mode_advanced_hint)
+        binding.modeSimple.text = getString(if (simple) R.string.mode_simple_current else R.string.mode_simple)
+        binding.modeAdvanced.text = getString(if (simple) R.string.mode_advanced_current else R.string.mode_advanced)
+        val statusNow = TunnelState.status.value
+        var hint = getString(if (simple) R.string.mode_simple_hint else R.string.mode_advanced_hint)
+        if (statusNow == "connected" || statusNow == "connecting") {
+            hint += "\n" + getString(R.string.mode_next_connect)
+        }
         binding.routeMode.text = getString(if (UiMode.route(this) == "global") R.string.route_global else R.string.route_split)
         val picked = if (simple) book.simplePick() else book.selectedOrDefault()
         if (picked != null && simple) {
-            binding.modeHint.text = getString(R.string.mode_simple_hint) + "\n" +
-                picked.name + " · " + picked.protocol + " · " + picked.endpoint.ifBlank { "—" }
+            hint += "\n" + picked.name + " · " + picked.protocol + " · " + picked.endpoint.ifBlank { "—" }
         }
+        binding.modeHint.text = hint
         binding.advancedTools.visibility = if (simple) android.view.View.GONE else android.view.View.VISIBLE
         binding.logView.visibility = if (simple) android.view.View.GONE else android.view.View.VISIBLE
         binding.nodeScroll.visibility = if (simple) android.view.View.GONE else android.view.View.VISIBLE

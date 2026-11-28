@@ -10,6 +10,8 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/user/mywgclient/internal/config"
+	"github.com/user/mywgclient/internal/diag"
+	"github.com/user/mywgclient/internal/engine"
 	"github.com/user/mywgclient/internal/errs"
 	"github.com/user/mywgclient/internal/node"
 	"github.com/user/mywgclient/internal/tunnel"
@@ -34,11 +36,30 @@ func (ui *clientUI) onUIMode(label string) {
 	ui.settings.UIMode = want
 	_ = config.SaveSettings(ui.settings)
 	ui.applyPage()
+	ui.refreshModeNote()
 	ui.refreshCurrentNode()
 	if want == "simple" {
 		ui.appendLog("info", "已切换到简单模式。连接时会自动选择节点。")
 	} else {
 		ui.appendLog("info", "已切换到高级模式。可以手动选择节点、编辑配置、查看日志和路由。")
+	}
+}
+
+func (ui *clientUI) refreshModeNote() {
+	if ui.modeNote == nil {
+		return
+	}
+	if ui.simpleMode() {
+		ui.modeNote.SetText("当前：简单模式。一键连接会自动选择节点（有延迟用最快的，否则用默认节点）。")
+		return
+	}
+	ui.modeNote.SetText("当前：高级模式。请手动选择节点。可以编辑配置、查看日志和路由规则。")
+}
+
+func (ui *clientUI) noteMissingEngine() {
+	if _, err := engine.FindBinary(); err != nil {
+		ui.appendLog("warn", errs.Friendly(err))
+		diag.Record(diag.Category("connect", err.Error()), err.Error())
 	}
 }
 
@@ -236,6 +257,7 @@ func (ui *clientUI) editNodeText() {
 		}
 		parsed, err := node.Parse(entry.Text)
 		if err != nil {
+			diag.Record(diag.Category("parse", err.Error()), err.Error())
 			dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 			return
 		}

@@ -10,8 +10,85 @@ Cown VPN 是跨平台 WireGuard **桌面**客户端，基于 [wireguard-go](http
 | macOS | 完整（`utun` + `route`/`ifconfig`） |
 | Windows | 完整（需 **Wintun** + 管理员） |
 
-> iOS/iPadOS 为独立 Network Extension 模板，见 `platforms/ios/`。  
-> Android 客户端在 `android/`，依赖 Maven 上的 `com.wireguard.android:tunnel`，不需要本地 AAR。详见 [android/README.md](android/README.md)。
+> iOS/iPadOS 仍是节点管理、导出 `.conf` / 二维码，并用官方 WireGuard 打开。见 `platforms/ios/`。本阶段不做 Network Extension 签名。  
+> Android 工程在 `android/`。没有 `libbox.aar` 也能编译和管理节点；连接需要先获取 AAR。详见下面的首次运行，以及 [android/README.md](android/README.md)。
+
+---
+
+## 首次运行 / First-time Setup
+
+仓库不提交 sing-box 二进制，也不提交 `libbox.aar`。第一次连接前，按你用的平台准备程序。节点管理不依赖这一步。
+
+版本是 **sing-box 1.14.6**。官方 Release 有桌面 CLI，没有 `libbox.aar`。AAR 要用源码在本机编译。
+
+### 桌面（Linux / macOS）
+
+```bash
+./scripts/fetch-sing-box.sh
+```
+
+脚本会下载官方压缩包，核对 GitHub Release 上的 SHA256（读不到时改为检查大小、能否解压，以及 `sing-box version`），并安装到 `~/.config/mywgclient/bin/sing-box`。
+
+客户端查找顺序：环境变量 `COWN_SINGBOX`、`~/.config/mywgclient/bin/sing-box`（Windows 也认 `sing-box.exe`）、`PATH`。找不到时，连接失败并给出可复制的命令，**不会**退回 wireguard-go。
+
+### Windows
+
+`./scripts/fetch-sing-box.sh` 不会在 Windows 上自动安装。脚本会说明如何下载官方 zip。手动步骤：
+
+1. 下载 [sing-box-1.14.6-windows-amd64.zip](https://github.com/SagerNet/sing-box/releases/download/v1.14.6/sing-box-1.14.6-windows-amd64.zip)（ARM 用 `windows-arm64`）。
+2. 解压出 `sing-box.exe`。
+3. 任选一种：
+   - `setx COWN_SINGBOX "C:\Tools\sing-box\sing-box.exe"`
+   - 放到 `%USERPROFILE%\.config\mywgclient\bin\sing-box.exe`
+   - 把所在目录加入 `PATH`
+4. 重新打开客户端再连接。不要把 exe 提交进 git。
+
+### Android
+
+没有 `android/app/libs/libbox.aar` 时，应用仍可编译、导入节点、跑单元测试。点连接会显示下面的命令，并说明要重新编译安装。
+
+在仓库根目录：
+
+```bash
+./android/scripts/fetch_libbox.sh
+```
+
+或在 `android/` 目录：
+
+```bash
+./gradlew fetchLibbox
+```
+
+编译 AAR 需要：
+
+| 环境 | 要求 |
+|------|------|
+| Go | 1.26 或更新。sing-box 1.14.6 的 `go.mod` 是 `go 1.26.0`。低于 1.25 一定不行，1.25 也会在 `go run` 时失败 |
+| Java | OpenJDK 17。`java -version` 里要有 `openjdk 17` |
+| Android SDK | `ANDROID_HOME`（或 `ANDROID_SDK_ROOT`），并且已经接受许可（存在 `licenses/android-sdk-license`） |
+| NDK | 优先 `$ANDROID_HOME/ndk/28.0.13004108`，或设置 `ANDROID_NDK_HOME` |
+| gomobile / gobind | 必须在 `$(go env GOPATH)/bin`，不能只放在别的 PATH 里 |
+
+```bash
+go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.12
+go install github.com/sagernet/gomobile/cmd/gobind@v0.1.12
+export PATH="$(go env GOPATH)/bin:$PATH"
+gomobile init
+```
+
+成功后脚本会把 AAR 写到 `android/app/libs/libbox.aar`。接着在 Android Studio 里 Sync，或执行 `./gradlew assembleDebug`，**重新安装**后再连接。Gradle Sync / 构建如果发现没有 AAR，会打印同样的中文说明，**不会让构建失败**。不要提交 AAR。
+
+`com.wireguard.android:tunnel` 只用来校验 wg-quick，不再单独开一条 VPN。
+
+### iOS
+
+本阶段仍是管理节点、导出 `.conf` / 二维码、打开官方 WireGuard。不要求 Network Extension 签名。
+
+### 没有程序时会发生什么
+
+- 桌面：可以导入和管理节点。连接、测试配置会提示 `./scripts/fetch-sing-box.sh`，以及 `COWN_SINGBOX` / `PATH`。
+- Android：可以导入和管理节点。连接提示 `./android/scripts/fetch_libbox.sh` 和 `./gradlew fetchLibbox`，并提醒生成 AAR 后要重新编译安装。
+- 这些失败会写入本机 `feedback.log`（桌面在配置目录，Android 在应用私有目录），类别是 `missing-binary` 或 `missing-aar`。私钥和整份配置会被去掉。默认 reporter 不上传。
 
 ---
 
@@ -147,23 +224,11 @@ Listen Port 留空由系统分配，或关掉占用该 UDP 端口的进程。
 
 ### sing-box 从哪里来
 
-版本是 **1.14.6**（2026-11-28 的最新稳定版。1.15.0-alpha 是预发布，没有采用）。仓库不提交 sing-box 二进制或 libbox.aar。
+安装步骤在上面的「首次运行 / First-time Setup」。版本是 **1.14.6**。仓库不提交 sing-box 二进制或 libbox.aar。
 
-桌面客户端执行本机的 `sing-box run`。查找顺序：环境变量 `COWN_SINGBOX`、`~/.config/mywgclient/bin/sing-box`、`PATH`。安装官方发布包：
+桌面客户端执行本机的 `sing-box run`。没有找到程序时，连接失败并给出 `./scripts/fetch-sing-box.sh` 和 `COWN_SINGBOX`，**不会**退回 wireguard-go。测试服务器 `cmd/server` 仍然是 wireguard-go。桌面「测试配置」运行 `sing-box check`，不打开隧道。「测试 TUN」仍只检查本进程能不能创建网卡。
 
-```bash
-./scripts/fetch-sing-box.sh
-```
-
-没有找到程序时，连接失败并提示上述路径，**不会**悄悄退回 wireguard-go。测试服务器 `cmd/server` 仍然是 wireguard-go。桌面「测试配置」运行 `sing-box check`，不打开隧道。「测试 TUN」仍只检查本进程能不能创建网卡。
-
-Android 在 `libbox.aar` 存在时用 `Libbox.setup` 和 `CommandServer.startOrReloadService`，由 `VpnService` 的 `openTun` 建立 TUN。获取 AAR（需要 Go、Android SDK 和 NDK，产物被 gitignore）：
-
-```bash
-./android/scripts/fetch_libbox.sh
-```
-
-没有 AAR 时应用仍能编译和管理节点，连接会提示先运行脚本。官方 `com.wireguard.android:tunnel` 只用来校验 wg-quick，不再调用 `GoBackend.setState`。
+Android 在 `libbox.aar` 存在时用 `Libbox.setup` 和 `CommandServer.startOrReloadService`，由 `VpnService` 的 `openTun` 建立 TUN。没有 AAR 时应用仍能编译和管理节点，连接会提示运行 `./android/scripts/fetch_libbox.sh`（或 `./gradlew fetchLibbox`）并重新编译安装。官方 `com.wireguard.android:tunnel` 只用来校验 wg-quick，不再调用 `GoBackend.setState`。
 
 iOS 本阶段仍是节点管理、导出 `.conf` / 二维码，并用官方 WireGuard 打开。多协议导入在 Android 和桌面。
 
@@ -184,7 +249,7 @@ iOS 本阶段仍是节点管理、导出 `.conf` / 二维码，并用官方 Wire
 
 ### 以后接入调试上报
 
-`internal/diag.Record` 会把事件追加到 `feedback.log`，并调用 `diag.DefaultReporter`。默认 reporter 什么都不上传。要接自动调试，在进程启动时替换它：
+连接失败、解析失败、以及找不到 sing-box，都会记到 `feedback.log`。解析失败的类别是 `parse`，找不到程序是 `missing-binary`。`internal/diag.Record` 先去掉私钥和整份配置，再调用 `diag.DefaultReporter`。默认 reporter 什么都不上传。要接自动调试，在进程启动时替换它：
 
 ```go
 diag.DefaultReporter = myReporter{}
@@ -194,7 +259,7 @@ diag.DefaultReporter = myReporter{}
 
 ## Android
 
-用 Android Studio 打开 **`android/`** 目录（或在该目录执行 `./gradlew assembleDebug testDebugUnitTest`）。Gradle 会拉取 `com.wireguard.android:tunnel` 做 wg-quick 校验。连接需要 `libbox.aar` 时运行 `./android/scripts/fetch_libbox.sh`，不要把 AAR 放进 git。没有 AAR 也可以编译、导入节点和跑单元测试。详见 [android/README.md](android/README.md)。
+用 Android Studio 打开 **`android/`** 目录（或在该目录执行 `./gradlew assembleDebug testDebugUnitTest`）。没有 `libbox.aar` 时 Gradle 只打印中文说明，构建和 `testDebugUnitTest` 仍然进行。连接前运行 `./android/scripts/fetch_libbox.sh` 或 `./gradlew fetchLibbox`，然后重新编译安装。不要把 AAR 放进 git。详见 [android/README.md](android/README.md)。
 
 界面可以在简单模式和高级模式之间切换。简单模式一键连接；高级模式保留节点列表。节点存在应用私有目录 `nodes.json`，不参与备份。
 
@@ -206,8 +271,12 @@ iOS 本阶段仍是节点管理加导出：生成 `.conf`、二维码，并用�
 go mod tidy
 go build ./cmd/client ./cmd/server
 go test ./internal/...
+# 在 android/ 目录。没有 libbox.aar 也可以：
+./gradlew testDebugUnitTest
 make package-linux   # 需 fyne CLI + assets/Icon.png
 ```
+
+上面两条测试不打开隧道，也不需要真机或 iOS 签名。`fetch-sing-box.sh` 只在你本机安装 CLI；`fetch_libbox.sh` 才会编译 AAR。缺环境时脚本会先说明缺什么，不会假装已经装好。
 
 ```
 cmd/client/          桌面入口（GUI + -config 无头）

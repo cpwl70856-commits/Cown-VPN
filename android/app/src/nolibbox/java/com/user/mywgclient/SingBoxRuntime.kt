@@ -21,6 +21,5 @@ internal object SingBoxRuntime {
         running = false
     }
 
-    fun missingMessage(): String =
-        "未找到 libbox（sing-box $SING_BOX_VERSION）。请运行 android/scripts/fetch_libbox.sh 生成 app/libs/libbox.aar 后重新编译。不要把 AAR 提交进 git。当前不会回退到旧的 WireGuard 隧道。"
+    fun missingMessage(): String = LibboxSetup.missingMessage()
 }

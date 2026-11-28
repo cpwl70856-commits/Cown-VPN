@@ -35,7 +35,11 @@ func (nopReporter) Submit(Report) {}
 // PresharedKey, or the full wg-quick document; Record redacts those before Submit.
 var DefaultReporter Reporter = nopReporter{}
 
-var secretLine = regexp.MustCompile(`(?i)(PrivateKey|PresharedKey)\s*=\s*\S+|"(private_key|pre_shared_key|password)"\s*:\s*"[^"]*"`)
+var (
+	secretLine  = regexp.MustCompile(`(?i)(PrivateKey|PresharedKey)\s*=\s*\S+|"(private_key|pre_shared_key|password)"\s*:\s*"[^"]*"`)
+	uriSecret   = regexp.MustCompile(`(?i)((?:wireguard|wg)://)[^@\s]+@`)
+	querySecret = regexp.MustCompile(`(?i)(password|private_key|pre_shared_key)=[^&\s]+`)
+)
 
 // Redact removes private key material from a message that might be logged.
 func Redact(message string) string {
@@ -43,10 +47,41 @@ func Redact(message string) string {
 		return ""
 	}
 	out := secretLine.ReplaceAllString(message, "$1 = [已隐藏]")
-	if strings.Contains(out, "[Interface]") || strings.Contains(out, "[interface]") {
+	out = uriSecret.ReplaceAllString(out, "${1}[已隐藏]@")
+	out = querySecret.ReplaceAllString(out, "$1=[已隐藏]")
+	if strings.Contains(out, "[Interface]") || strings.Contains(out, "[interface]") || strings.Contains(out, "\"outbounds\"") {
 		return "配置内容已隐藏（报告里不包含完整配置或私钥）"
 	}
 	return out
+}
+
+// Category groups feedback.log lines. Missing sing-box and parse failures
+// keep their own names so a later reporter can tell them apart.
+// Record itself does not rewrite the category the caller passed.
+func Category(kind, message string) string {
+	msg := message
+	if strings.Contains(msg, "未找到 sing-box") || strings.Contains(msg, "fetch-sing-box.sh") || strings.Contains(msg, "COWN_SINGBOX 指向") {
+		return "missing-binary"
+	}
+	switch strings.TrimSpace(kind) {
+	case "import", "subscription", "parse":
+		if looksLikeParse(msg) {
+			return "parse"
+		}
+	}
+	if strings.TrimSpace(kind) == "" {
+		return "app"
+	}
+	return kind
+}
+
+func looksLikeParse(msg string) bool {
+	for _, part := range []string{"无法解析", "缺少字段", "不支持", "YAML", "JSON", "订阅内容", "没有可用节点", "网页而不是配置"} {
+		if strings.Contains(msg, part) {
+			return true
+		}
+	}
+	return false
 }
 
 // Record appends a redacted line to ~/.config/mywgclient/feedback.log and

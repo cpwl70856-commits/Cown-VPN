@@ -50,6 +50,32 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
+func TestParseNamesFormatAndField(t *testing.T) {
+	cases := []struct {
+		in    string
+		parts []string
+	}{
+		{"proxies:\n  - name: 甲\n    type: vmess\n    server: 1.2.3.4\n    port: 443\n", []string{"已尝试解析 Clash YAML", "缺少字段：uuid", "协议 vmess"}},
+		{"ssr://example", []string{"已尝试解析 ssr://", "不支持的协议：ssr"}},
+		{`{"outbounds":[{"type":"wireguard","tag":"wg"}]}`, []string{"已尝试解析 sing-box JSON", "缺少字段：peers"}},
+		{"ss://not-base64", []string{"已尝试解析 ss://", "ss://"}},
+	}
+	for _, tc := range cases {
+		_, err := Parse(tc.in)
+		if err == nil {
+			t.Fatalf("expected error for %s", tc.in)
+		}
+		for _, part := range tc.parts {
+			if !strings.Contains(err.Error(), part) {
+				t.Fatalf("err=%v missing %q", err, part)
+			}
+		}
+		if strings.Contains(err.Error(), priv) {
+			t.Fatal("leaked key")
+		}
+	}
+}
+
 func TestParseShareAndClashAndSingBox(t *testing.T) {
 	ss := "ss://YWVzLTI1Ni1nY206cGFzcw==@1.2.3.4:8388#hk"
 	got, err := Parse(ss)

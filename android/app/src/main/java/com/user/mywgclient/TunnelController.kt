@@ -160,7 +160,9 @@ internal object TunnelController {
             ConfStore.write(context, node.configText)
             ContextCompat.startForegroundService(context, Intent(context, CownVpnService::class.java))
             if (!reconnecting) {
-                TunnelState.appendLog("正在连接 ${node.name}（${node.protocol}）")
+                val routeLabel = if (mode == "global") "全局" else "分流"
+                TunnelState.message.postValue(context.getString(R.string.connecting_detail, node.name, node.protocol, routeLabel))
+                TunnelState.appendLog("正在连接 ${node.name}（${node.protocol}，$routeLabel）")
             }
         } catch (error: Exception) {
             val message = error.message ?: "连接失败"

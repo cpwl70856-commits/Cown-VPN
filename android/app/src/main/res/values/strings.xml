@@ -3,6 +3,7 @@
     <string name="app_name">Cown VPN</string>
     <string name="status_disconnected">未连接</string>
     <string name="status_connecting">正在连接…</string>
+    <string name="connecting_detail">正在连接「%1$s」（%2$s，%3$s）…</string>
     <string name="status_connected">已连接</string>
     <string name="action_import">导入</string>
     <string name="action_validate">验证</string>
@@ -26,8 +27,11 @@
     <string name="help">导入后即可连接。简单模式一键连接：有延迟数据时选最快节点，否则用默认节点。高级模式可以手动选择、编辑配置、查看日志和路由。订阅只从你填写的地址下载。</string>
     <string name="mode_simple">简单模式</string>
     <string name="mode_advanced">高级模式</string>
-    <string name="mode_simple_hint">一键连接。已测延迟时自动选最快节点，否则用默认节点。</string>
-    <string name="mode_advanced_hint">手动选择节点，编辑配置，查看日志和路由规则。</string>
+    <string name="mode_simple_current">简单模式 · 当前</string>
+    <string name="mode_advanced_current">高级模式 · 当前</string>
+    <string name="mode_simple_hint">当前：简单模式。一键连接。已测延迟时自动选最快节点，否则用默认节点。</string>
+    <string name="mode_advanced_hint">当前：高级模式。手动选择节点，编辑配置，查看日志和路由规则。</string>
+    <string name="mode_next_connect">这次切换在下次连接时生效。</string>
     <string name="action_view_config">sing-box 配置</string>
     <string name="action_view_route">路由</string>
     <string name="action_edit">编辑</string>

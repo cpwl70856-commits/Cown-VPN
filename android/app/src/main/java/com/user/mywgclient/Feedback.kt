@@ -39,15 +39,41 @@ object Feedback {
     var reporter: FeedbackReporter = FeedbackReporter { }
 
     private val secretLine = Regex("(?i)(PrivateKey|PresharedKey)\\s*=\\s*\\S+|\"(private_key|pre_shared_key|password)\"\\s*:\\s*\"[^\"]*\"")
+    private val uriSecret = Regex("(?i)((?:wireguard|wg)://)[^@\\s]+@")
+    private val querySecret = Regex("(?i)(password|private_key|pre_shared_key)=[^&\\s]+")
+    private val parseMarkers = listOf(
+        "无法解析",
+        "缺少字段",
+        "不支持",
+        "YAML",
+        "JSON",
+        "订阅内容",
+        "没有可用节点",
+        "网页而不是配置",
+    )
+
+    fun categoryFor(category: String, message: String): String {
+        if (message.contains("未找到 libbox") || message.contains("fetch_libbox.sh") || message.contains("fetchLibbox")) {
+            return "missing-aar"
+        }
+        if (category == "import" || category == "subscription" || category == "parse") {
+            if (parseMarkers.any { message.contains(it) }) return "parse"
+        }
+        return category.ifBlank { "app" }
+    }
 
     fun redact(message: String): String {
         val trimmed = message.trim()
         if (trimmed.isEmpty()) return ""
-        val hidden = secretLine.replace(message) { match ->
-            val label = match.groupValues[1].ifBlank { match.groupValues[2].ifBlank { "secret" } }
-            "$label = [已隐藏]"
-        }
-        if (hidden.contains("[Interface]") || hidden.contains("[interface]")) {
+        val hidden = querySecret.replace(
+            uriSecret.replace(
+                secretLine.replace(message) { match ->
+                    val label = match.groupValues[1].ifBlank { match.groupValues[2].ifBlank { "secret" } }
+                    "$label = [已隐藏]"
+                },
+            ) { match -> "${match.groupValues[1]}[已隐藏]@" },
+        ) { match -> "${match.groupValues[1]}=[已隐藏]" }
+        if (hidden.contains("[Interface]") || hidden.contains("[interface]") || hidden.contains("\"outbounds\"")) {
             return "配置内容已隐藏（报告里不包含完整配置或私钥）"
         }
         return hidden
@@ -55,7 +81,7 @@ object Feedback {
 
     fun record(context: Context, category: String, message: String) {
         val report = FeedbackReport(
-            category = category.ifBlank { "app" },
+            category = categoryFor(category, message),
             message = redact(message),
             atMillis = System.currentTimeMillis(),
         )

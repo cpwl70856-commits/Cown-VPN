@@ -90,7 +90,7 @@ func (ui *clientUI) configForConnect() (*config.Config, error) {
 func (ui *clientUI) importText(text, source string) {
 	parsed, err := node.Parse(text)
 	if err != nil {
-		diag.Record("import", err.Error())
+		diag.Record(diag.Category("parse", err.Error()), err.Error())
 		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 		ui.appendLog("error", source+"导入失败: "+err.Error())
 		return
@@ -138,6 +138,7 @@ func (ui *clientUI) addImportedNodes(parsed *node.Subscription, source string) {
 		extra = fmt.Sprintf("，跳过 %d 个无法解析的条目", parsed.Skipped)
 		if parsed.SkipReason != "" {
 			ui.appendLog("warn", "部分节点已跳过: "+parsed.SkipReason)
+			diag.Record(diag.Category("parse", parsed.SkipReason), parsed.SkipReason)
 		}
 	}
 	ui.appendLog("info", fmt.Sprintf("已从%s导入 %d 个节点%s", source, added, extra))
