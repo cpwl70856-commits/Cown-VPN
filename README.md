@@ -10,7 +10,8 @@ Cown VPN 是跨平台 WireGuard **桌面**客户端，基于 [wireguard-go](http
 | macOS | 完整（`utun` + `route`/`ifconfig`） |
 | Windows | 完整（需 **Wintun** + 管理员） |
 
-> iOS/iPadOS 为独立 Network Extension 模板，见 `platforms/ios/`（本 README 聚焦桌面）。
+> iOS/iPadOS 为独立 Network Extension 模板，见 `platforms/ios/`。  
+> Android 客户端在 `android/`，依赖 Maven 上的 `com.wireguard.android:tunnel`，不需要本地 AAR。详见 [android/README.md](android/README.md)。
 
 ---
 
@@ -36,15 +37,18 @@ go build -o bin/mywgserver ./cmd/server
 ### 3. 配置（任选一种）
 
 1. **快速向导**（Endpoint + 服务器公钥 + 本机私钥）
-2. **剪贴板一键导入**（先复制完整 `.conf` / `vpn://` 文本）
-3. **粘贴配置…** / **拖放 `.conf` 到窗口**
-4. **导入二维码图片…** / **导入 .conf…**
+2. **剪贴板一键导入** / **粘贴配置…** / **拖放 `.conf`**
+3. **导入二维码图片…**（桌面端不打开摄像头，导入 PNG/JPEG/GIF）
+4. **导入 .conf…**
+5. **订阅链接…**（只向该 URL 发 GET，不把内容转给其他服务）
 
-可选：点 **测试配置**（只验证握手，**不**安装 `0.0.0.0/0` 路由）。
+每次导入都会**新增节点**，不会覆盖已有节点。可选：点 **测试配置**（只验证握手，**不**安装 `0.0.0.0/0` 路由）。
 
-### 4. 连接
+### 4. 节点与连接
 
-选 **分流** 或 **全局** → **连接**。可开「断线自动重连」。托盘可连接/断开；**退出会清理本会话路由**。
+导入后在「节点」里选择。**连接**使用当前选中的节点；如果还没选过，则使用默认节点。在「管理节点…」里可以重命名、删除、设为默认、导出 `.conf`、测试延迟。可开「断线自动重连」：隧道意外断开后会重连**当前节点**。托盘可连接/断开；**退出会清理本会话路由**。
+
+延迟测试对 Endpoint 主机做一次系统 ICMP ping（Linux/macOS `ping -c 1`，Windows `ping -n 1`）。它不建立 WireGuard 握手，也不使用私钥。很多服务器不回复 ping，界面会显示「无响应」，这不代表节点不可用。
 
 ### 5. 联调测试服务器
 
@@ -63,8 +67,8 @@ sudo ./bin/mywgclient
 
 ## 桌面功能一览
 
-- 首次引导 + 快速向导；剪贴板一键导入 / 粘贴 / 拖放 `.conf` / 二维码图片
-- **多档案**：切换、重命名、删除、设默认、导出 `.conf`
+- 首次引导 + 快速向导；剪贴板一键导入 / 粘贴 / 拖放 `.conf` / 二维码图片 / 订阅链接
+- **节点（多档案）**：切换、重命名、删除、设默认、记住上次选择、导出 `.conf`、Endpoint ICMP 延迟
 - **连接诊断**：密钥、权限、Wintun、UDP、本机网卡、**路由状态** + 修复建议
 - **测试配置**：无全局路由的握手验证；**测试 TUN** 查权限
 - 分流 / 全局路由；断开、退出、信号、异常断开时**清理已跟踪路由**
@@ -111,7 +115,40 @@ Listen Port 留空由系统分配，或关掉占用该 UDP 端口的进程。
 | **全局** | UAPI `0.0.0.0/0`，OS 侧 `0.0.0.0/1` + `128.0.0.0/1`（便于安全拆除） |
 | **测试配置** | 不安装 OS 路由，握手后拆除 |
 
-配置目录：`~/.config/mywgclient/`（`settings.json`、`profiles/`、`profile.conf`）。
+配置目录：`~/.config/mywgclient/`（`settings.json`、`profiles/`、`profiles.json`、`profile.conf`、`feedback.log`）。节点配置只写在这个目录，不要提交真实 `.conf`。
+
+### 订阅与导入格式
+
+本阶段只解析 WireGuard，不解析 sing-box、Clash、Shadowsocks、VMess、Trojan。无法识别时界面给出中文错误。
+
+| 格式 | 说明 |
+|------|------|
+| 标准 wg-quick | 一个 `[Interface]` + `[Peer]` |
+| 配置列表 | 多段配置连在一起，每段以 `[Interface]` 开头。紧挨着上面的注释行当作节点名，例如 `# 香港 01` |
+| Base64 | 整段正文（可含换行）是上面两种文本的标准或 URL-safe Base64 |
+| 每行一个节点 | `vpn://`、`wireguard://`、`wg://`，或单行 Base64 |
+| `wireguard://` URI | `wireguard://私钥@主机:端口?publickey=&address=&allowedips=`，`#` 后面是名称。必须带 `publickey`、`address`、`allowedips` |
+| `wg://` + Base64 JSON | JSON 字段：`private_key`、`peer_public_key`、`local_address`、`peer_endpoint`、`allowed_ips`、`remarks` |
+
+`Table` / `PreUp` / `PostUp` / `PreDown` / `PostDown` / `SaveConfig` 在导入时忽略。
+
+### 以后接入调试上报
+
+`internal/diag.Record` 会把事件追加到 `feedback.log`，并调用 `diag.DefaultReporter`。默认 reporter 什么都不上传。要接自动调试，在进程启动时替换它：
+
+```go
+diag.DefaultReporter = myReporter{}
+```
+
+`Record` 会先去掉 `PrivateKey` / `PresharedKey`，整份配置不会写入报告。不要在自定义 reporter 里再附上原始 `.conf`。
+
+## Android
+
+用 Android Studio 打开 **`android/`** 目录（或在该目录执行 `./gradlew assembleDebug testDebugUnitTest`）。Gradle 会拉取 `com.wireguard.android:tunnel:1.0.20260102`，**不需要** Go、gomobile、NDK，也不需要 `./android/scripts/build_aar.sh`。
+
+界面流程是：粘贴 / 文件 / 扫码 / 订阅 → 节点列表 → 选择 → 连接。连接使用当前节点，没有当前节点时用默认节点。节点存在应用私有目录 `nodes.json`，并且和 `last.conf` 一样不参与备份。详见 [android/README.md](android/README.md)。
+
+iOS 本阶段是节点管理加导出：生成 `.conf`、二维码，并用系统分享或 `wireguard://` 打开官方 WireGuard。完整 Network Extension 仍是未签名骨架。见 [platforms/ios/README.md](platforms/ios/README.md)。
 
 ## 开发
 
@@ -132,6 +169,9 @@ internal/ui/         Fyne 界面
 internal/platform/   权限 / Wintun / 自启动
 internal/diag/       连接诊断
 internal/errs/       中文友好错误
+pkg/wgmobile/        gomobile API（iOS）。Android 应用不再链接它
+android/             Android Studio 工程（官方 tunnel 依赖）
+platforms/ios/       iOS Network Extension 模板
 ```
 
 ## 许可与依赖

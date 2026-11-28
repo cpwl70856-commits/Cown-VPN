@@ -12,8 +12,8 @@ import (
 
 // ProfileIndex tracks named WireGuard profiles on disk.
 type ProfileIndex struct {
-	DefaultID string         `json:"default_id"`
-	Profiles  []ProfileMeta  `json:"profiles"`
+	DefaultID string        `json:"default_id"`
+	Profiles  []ProfileMeta `json:"profiles"`
 }
 
 // ProfileMeta is lightweight metadata for the profile list UI.
@@ -22,6 +22,9 @@ type ProfileMeta struct {
 	Name      string    `json:"name"`
 	File      string    `json:"file"` // relative under profiles/
 	UpdatedAt time.Time `json:"updated_at"`
+	// LatencyMs is the last endpoint ICMP probe: 0 unknown, -1 no reply, >0 milliseconds.
+	// It is not a WireGuard handshake measurement.
+	LatencyMs int `json:"latency_ms,omitempty"`
 }
 
 var safeNameRe = regexp.MustCompile(`[^a-zA-Z0-9_\-\p{Han}. ]+`)
@@ -285,6 +288,23 @@ func SetDefaultProfile(id string) error {
 	s.DefaultProfileID = id
 	s.LastProfilePath = path
 	return SaveSettings(s)
+}
+
+// SetProfileLatency records the last ICMP probe for a profile.
+// ms > 0 is a round trip, -1 means the host did not reply, 0 clears it.
+func SetProfileLatency(id string, ms int) error {
+	idx, err := LoadProfileIndex()
+	if err != nil {
+		return err
+	}
+	for i := range idx.Profiles {
+		if idx.Profiles[i].ID == id {
+			idx.Profiles[i].LatencyMs = ms
+			idx.Profiles[i].UpdatedAt = time.Now()
+			return saveProfileIndex(idx)
+		}
+	}
+	return fmt.Errorf("未找到配置档案: %s", id)
 }
 
 // ExportProfile writes the profile conf to destPath.

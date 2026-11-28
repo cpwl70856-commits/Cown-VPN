@@ -3,7 +3,6 @@ package ui
 
 import (
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/user/mywgclient/internal/config"
 	"github.com/user/mywgclient/internal/crypto"
+	"github.com/user/mywgclient/internal/diag"
 	"github.com/user/mywgclient/internal/errs"
 	"github.com/user/mywgclient/internal/platform"
 	"github.com/user/mywgclient/internal/tunnel"
@@ -77,20 +77,20 @@ type clientUI struct {
 	settings *config.Settings
 	plat     platform.Info
 
-	statusLabel  *widget.Label
-	statusDot    *widget.Label
-	progress     *widget.ProgressBarInfinite
-	virtIP       *widget.Label
-	rxLabel      *widget.Label
-	txLabel      *widget.Label
-	rateLabel    *widget.Label
-	handshakeLbl *widget.Label
-	connectedLbl *widget.Label
-	logEntry     *widget.Entry
-	logFilter    *widget.Select
-	privBanner   *widget.Label
-	routeSelect  *widget.Select
-	pubDerived   *widget.Label
+	statusLabel   *widget.Label
+	statusDot     *widget.Label
+	progress      *widget.ProgressBarInfinite
+	virtIP        *widget.Label
+	rxLabel       *widget.Label
+	txLabel       *widget.Label
+	rateLabel     *widget.Label
+	handshakeLbl  *widget.Label
+	connectedLbl  *widget.Label
+	logEntry      *widget.Entry
+	logFilter     *widget.Select
+	privBanner    *widget.Label
+	routeSelect   *widget.Select
+	pubDerived    *widget.Label
 	autoReconnect *widget.Check
 	autostartChk  *widget.Check
 	profileSelect *widget.Select
@@ -278,7 +278,7 @@ func (ui *clientUI) build() fyne.CanvasObject {
 	)
 
 	form := widget.NewForm(
-		widget.NewFormItem("配置档案", ui.profileSelect),
+		widget.NewFormItem("节点", ui.profileSelect),
 		widget.NewFormItem("私钥 PrivateKey", ui.privateKey),
 		widget.NewFormItem("派生公钥", ui.pubDerived),
 		widget.NewFormItem("地址 Address", ui.address),
@@ -301,7 +301,8 @@ func (ui *clientUI) build() fyne.CanvasObject {
 	importBtn := widget.NewButton("导入 .conf…", ui.importConf)
 	exportBtn := widget.NewButton("导出 .conf…", ui.exportConf)
 
-	profilesBtn := widget.NewButton("管理档案…", ui.showProfileManager)
+	profilesBtn := widget.NewButton("管理节点…", ui.showProfileManager)
+	subBtn := widget.NewButton("订阅链接…", ui.importSubscriptionDialog)
 	copyIPBtn := widget.NewButton("复制虚拟 IP", ui.copyVirtualIP)
 	logsBtn := widget.NewButton("详细日志", ui.showLogsDialog)
 	diagBtn := widget.NewButton("连接诊断", ui.runDiagnostics)
@@ -321,7 +322,7 @@ func (ui *clientUI) build() fyne.CanvasObject {
 		ui.logEntry.SetText("")
 	})
 
-	row1 := container.NewHBox(ui.connectBtn, wizardBtn, clipBtn, pasteBtn, qrBtn, importBtn, exportBtn)
+	row1 := container.NewHBox(ui.connectBtn, wizardBtn, clipBtn, pasteBtn, qrBtn, importBtn, subBtn, exportBtn)
 	row2 := container.NewHBox(diagBtn, testCfgBtn, testTUNBtn, sudoBtn, routeCmdBtn, copyIPBtn, logsBtn)
 	row3 := container.NewHBox(profilesBtn, saveBtn, loadBtn, onboardBtn, exportLogBtn, clearLog,
 		widget.NewLabel("日志级别"), ui.logFilter)
@@ -354,24 +355,17 @@ func (ui *clientUI) setupDragDrop() {
 			}
 			lower := strings.ToLower(path)
 			if strings.HasSuffix(lower, ".conf") || strings.HasSuffix(lower, ".txt") {
-				cfg, err := config.LoadFile(path)
-				if err != nil {
-					dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
-					ui.appendLog("error", "拖放导入失败: "+err.Error())
-					return
-				}
-				ui.applyImported(cfg, "已拖放导入 "+filepath.Base(path))
-				dialog.ShowInformation("导入成功", "已从拖放文件填充配置。", ui.win)
+				ui.importFilePath(path, "拖放文件")
 				return
 			}
 			if strings.HasSuffix(lower, ".png") || strings.HasSuffix(lower, ".jpg") ||
 				strings.HasSuffix(lower, ".jpeg") || strings.HasSuffix(lower, ".gif") {
-				cfg, err := config.LoadQRImage(path)
+				text, err := config.DecodeQRImage(path)
 				if err != nil {
 					dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 					return
 				}
-				ui.applyImported(cfg, "已从拖放二维码导入 "+filepath.Base(path))
+				ui.importText(text, "拖放二维码")
 				return
 			}
 		}
@@ -614,8 +608,9 @@ func (ui *clientUI) toggleConnect() {
 	}
 	defer ui.connecting.Unlock()
 
-	cfg, err := ui.formConfig()
+	cfg, err := ui.configForConnect()
 	if err != nil {
+		diag.Record("connect", err.Error())
 		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 		ui.appendLog("error", "校验失败: "+err.Error())
 		return
@@ -646,6 +641,7 @@ func (ui *clientUI) beginConnect(cfg *config.Config, isReconnect bool) {
 				}
 				ui.setStatus(tunnel.StatusDisconnected)
 				friendly := errs.Friendly(err)
+				diag.Record("connect", err.Error())
 				ui.appendLog("error", "连接失败: "+err.Error())
 				if !isReconnect {
 					dialog.ShowError(fmt.Errorf("%s", friendly), ui.win)
@@ -785,7 +781,13 @@ func (ui *clientUI) watchTunnel(cfg *config.Config) {
 							if !ui.autoReconnect.Checked {
 								return
 							}
-							ui.beginConnect(cfg, true)
+							next, err := ui.configForConnect()
+							if err != nil {
+								diag.Record("reconnect", err.Error())
+								ui.appendLog("error", "自动重连失败: "+err.Error())
+								return
+							}
+							ui.beginConnect(next, true)
 						})
 					}()
 				}
@@ -804,14 +806,7 @@ func (ui *clientUI) importConf() {
 			return
 		}
 		defer rc.Close()
-		path := rc.URI().Path()
-		cfg, err := config.LoadFile(path)
-		if err != nil {
-			dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
-			ui.appendLog("error", "导入失败: "+err.Error())
-			return
-		}
-		ui.applyImported(cfg, "已导入 "+filepath.Base(path))
+		ui.importFilePath(rc.URI().Path(), "文件")
 	}, ui.win)
 }
 
