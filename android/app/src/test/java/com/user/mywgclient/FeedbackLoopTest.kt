@@ -13,7 +13,7 @@ class FeedbackLoopTest {
         assertEquals("◐ 正在连接 · 正在启动隧道", connectionHeadline("connecting", 3))
         assertEquals("◐ 正在连接 · 正在等待节点响应", connectionHeadline("connecting", 8))
         assertEquals("第 3 秒 · 正在启动隧道", connectingDetailLine(3))
-        assertEquals("● 已连接 · 已连接时长 1分5秒", connectionHeadline("connected", 65))
+        assertEquals("● 已连接 · 可以正常使用 · 已连接时长 1分5秒", connectionHeadline("connected", 65))
         assertEquals("✕ 连接失败", connectionHeadline("failed", 0))
         assertEquals("已连接", connectionStatusText("connected"))
         assertEquals("正在连接…", connectionStatusText("connecting"))
@@ -41,6 +41,15 @@ class FeedbackLoopTest {
         assertEquals(hint, subscriptionFailureText(hint))
         assertTrue(subscriptionPhaseText("download").contains("正在下载订阅"))
         assertEquals("正在解析订阅…", subscriptionPhaseText("parse"))
+        assertEquals("正在下载…", subscriptionButtonText("download"))
+        assertEquals("正在解析…", subscriptionButtonText("parse"))
+        assertEquals("重试刷新", subscriptionButtonText("retry"))
+        assertTrue(failureButtonsFit(360))
+        assertTrue(failureButtonsFit(480))
+        assertTrue(failureButtonsFit(640))
+        assertFalse(failureButtonsFit(240))
+        assertTrue(logsPaneHeightPx(800, 1f) in 48..240)
+        assertTrue(logsPaneHeightPx(480, 2f) <= 240 * 2)
     }
 
     @Test
@@ -65,6 +74,12 @@ class FeedbackLoopTest {
         assertEquals("没有符合条件的日志。", Feedback.filterLogs(raw, "连接", "不存在的词"))
         assertTrue(Feedback.filterLogs(raw, "下载", "").contains("download_failed"))
         assertTrue(Feedback.filterLogs(raw, "缺少程序", "").contains("missing_aar"))
+        val summary = configSummary(true, "split", 1, false, true, "wireguard", "vpn.example.com:51820")
+        assertTrue(summary.contains("已保存订阅"))
+        assertTrue(summary.contains("连接程序未就绪"))
+        assertFalse(summary.contains("http"))
+        assertFalse(summary.contains(key))
+        assertEquals("—", safeEndpoint("vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443"))
         val report = Feedback.problemReport(
             "2026-12-06 16:42",
             "Android",
@@ -72,13 +87,33 @@ class FeedbackLoopTest {
             "网络",
             "连接超时 PrivateKey = $key",
             Feedback.filterLogs(raw, "连接", ""),
+            "✕ 连接失败",
+            "连接",
+            summary + " https://user:token@example.com/sub PrivateKey = $key",
         )
         assertTrue(report.contains("Cown VPN 问题报告"))
         assertTrue(report.contains("平台：Android"))
+        assertTrue(report.contains("当前状态：✕ 连接失败"))
+        assertTrue(report.contains("最后操作：连接"))
+        assertTrue(report.contains("配置摘要："))
+        assertTrue(report.contains("反馈步骤"))
         assertTrue(report.contains("GitHub Issue"))
         assertTrue(report.contains("不会自动上传"))
         assertFalse(report.contains(key))
+        assertFalse(report.contains("token@"))
         assertEquals("issue_report", Feedback.eventFor("feedback", "已复制问题报告"))
+        val rows = listOf(
+            smokeRow("2026-12-06T17:00:00Z", "emulator", 320, 533, 240, "failure_buttons", "pass", "复制获取命令可见"),
+            smokeRow("2026-12-06T17:00:01Z", "emulator", 320, 533, 240, "logs_search", "fail", "搜索框被遮挡 PrivateKey = $key"),
+            smokeRow("2026-12-06T17:00:02Z", "static", 0, 0, 0, "emulator_runtime", "skip", "未安装模拟器"),
+        ).joinToString("\n")
+        assertFalse(rows.contains(key))
+        val summaryText = summarizeSmoke(rows)
+        assertTrue(summaryText.contains("通过：1"))
+        assertTrue(summaryText.contains("失败：1"))
+        assertTrue(summaryText.contains("跳过：1"))
+        assertTrue(summaryText.contains("logs_search\t320x533dp@240dpi"))
+        assertTrue(summaryText.contains("格式：cown-smoke-v1"))
     }
 
     @Test

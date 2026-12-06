@@ -27,9 +27,10 @@ func MissingBinaryError() error {
 }
 
 func missingBinaryMessage(prefix string) string {
-	msg := fmt.Sprintf("未找到 sing-box %s，暂时无法连接。\n\n"+
+	msg := fmt.Sprintf("未找到 sing-box %s，暂时无法连接。节点仍可以导入和管理。\n\n"+
 		"请在仓库根目录运行：\n"+
-		"  ./scripts/fetch-sing-box.sh\n\n"+
+		"  ./scripts/fetch-sing-box.sh\n"+
+		"也可以点「复制获取命令」，把同样的步骤复制出去。\n\n"+
 		"也可以把官方程序放到下面任一位置，然后重新打开客户端：\n"+
 		"• ~/.config/mywgclient/bin/sing-box（Windows 文件名是 sing-box.exe）\n"+
 		"• PATH 里的 sing-box\n"+

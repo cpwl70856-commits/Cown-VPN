@@ -23,7 +23,8 @@ fun interface FeedbackReporter {
  *
  * 如何把日志反馈回来：打开「最近日志」，按类别过滤或搜索，再点「复制问题报告」
  * 或「复制错误详情」，粘贴到本仓库的 GitHub Issue。云端测试的结论写在 PR 说明里；
- * 真机测试用同一份问题报告。日志只在本机，本阶段不会上传。不要附上原始配置或私钥。
+ * 真机测试用同一份问题报告。多次云端结果用 cown-smoke-v1 汇总。日志只在本机，
+ * 本阶段不会上传。不要附上原始配置或私钥。
  *
  * The default reporter does nothing. To hook automatic debug later, set
  * [reporter] once at process start:
@@ -141,21 +142,41 @@ object Feedback {
         return matched.joinToString("\n")
     }
 
-    fun problemReport(atText: String, platform: String, action: String, kind: String, error: String, snippet: String): String {
+    fun feedbackHowTo(): String =
+        "反馈步骤：打开「最近日志」，按类别过滤或搜索，点「复制问题报告」，粘贴到 GitHub Issue（https://github.com/cpwl70856-commits/Cown-VPN/issues）。云端测试把同一份字段写进 PR 说明；真机测试用这份报告。不要附上私钥或完整配置。"
+
+    fun problemReport(
+        atText: String,
+        platform: String,
+        action: String,
+        kind: String,
+        error: String,
+        snippet: String,
+        status: String = "",
+        lastAction: String = "",
+        summary: String = "",
+    ): String {
         val safeError = redact(error).trim().ifBlank { "（无）" }
         val safeSnippet = redact(snippet).trim().ifBlank { "（无）" }
+        val safeSummary = redact(summary).trim().ifBlank { "（无）" }
         val whenText = atText.ifBlank { "未知" }
         val where = platform.ifBlank { "未知" }
         val did = action.ifBlank { "未填写" }
         val why = kind.ifBlank { "其他" }
+        val now = status.trim().ifBlank { "（无）" }
+        val last = lastAction.trim().ifBlank { did }
         return "Cown VPN 问题报告\n" +
             "时间：$whenText\n" +
             "平台：$where\n" +
+            "当前状态：$now\n" +
+            "最后操作：$last\n" +
             "操作：$did\n" +
             "错误分类：$why\n" +
             "错误：$safeError\n" +
+            "配置摘要：$safeSummary\n" +
             "日志片段：\n$safeSnippet\n" +
-            "说明：以上内容已去掉私钥和密码，只保存在本机。请粘贴到 GitHub Issue 反馈。本阶段不会自动上传。云端测试结论写在 PR 说明；真机测试使用同一模板。"
+            "说明：以上内容已去掉私钥和密码，只保存在本机。请粘贴到 GitHub Issue 反馈。本阶段不会自动上传。云端测试结论写在 PR 说明；真机测试使用同一模板。\n" +
+            feedbackHowTo()
     }
 
     private fun categoryMatch(line: String, category: String): Boolean {

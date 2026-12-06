@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -78,7 +79,7 @@ func (ui *clientUI) showRecentLogs() {
 		dialog.ShowError(fmt.Errorf("无法读取最近日志：%s", errs.Friendly(err)), ui.win)
 		return
 	}
-	header := widget.NewLabel("最近日志只保存在本机，已去掉私钥和密码，不会上传。可过滤、搜索，再复制问题报告，贴到 GitHub Issue。云端测试写在 PR 说明里；真机测试用同一模板。")
+	header := widget.NewLabel(diag.FeedbackHowTo())
 	header.Wrapping = fyne.TextWrapWord
 	category := widget.NewSelect([]string{"全部", "连接", "解析", "订阅", "缺少程序", "下载"}, nil)
 	category.SetSelected("全部")
@@ -109,7 +110,7 @@ func (ui *clientUI) showRecentLogs() {
 			kind = errs.FailureKindLabel(errs.FailureKind(errText))
 			action = "连接"
 		}
-		report := diag.ProblemReport(time.Now(), "桌面", action, kind, errText, snippet)
+		report := diag.ProblemReport(time.Now(), "桌面", action, kind, errText, snippet, ui.issueContext())
 		ui.app.Clipboard().SetContent(report)
 		diag.Record("feedback", "已复制问题报告")
 		ui.appendLog("info", "已复制问题报告。请粘贴到 GitHub Issue。本阶段不会上传。")
@@ -119,6 +120,45 @@ func (ui *clientUI) showRecentLogs() {
 	d := dialog.NewCustom("最近日志", "关闭", content, ui.win)
 	d.Resize(fyne.NewSize(720, 560))
 	d.Show()
+}
+
+func (ui *clientUI) issueContext() diag.IssueContext {
+	status := ""
+	if ui.statusLabel != nil {
+		status = strings.TrimSpace(ui.statusLabel.Text)
+	}
+	last := strings.TrimSpace(ui.lastAction)
+	if last == "" {
+		last = "打开应用"
+	}
+	return diag.IssueContext{Status: status, LastAction: last, Summary: ui.configSummary()}
+}
+
+func (ui *clientUI) configSummary() string {
+	simple := ui.simpleMode()
+	route := "split"
+	hasSub := false
+	if ui.settings != nil {
+		if ui.settings.RouteMode == "global" {
+			route = "global"
+		}
+		hasSub = strings.TrimSpace(ui.settings.SubscriptionURL) != ""
+	}
+	nodes := 0
+	protocol := ""
+	endpoint := ""
+	if list, _, err := config.ListProfiles(); err == nil {
+		nodes = len(list)
+		for _, p := range list {
+			if p.ID == ui.activeProfile {
+				protocol = p.Protocol
+				endpoint = p.Endpoint
+				break
+			}
+		}
+	}
+	_, err := engine.FindBinary()
+	return diag.ConfigSummary(simple, route, nodes, err == nil, hasSub, protocol, endpoint)
 }
 
 func (ui *clientUI) noteMissingEngine() {
@@ -149,7 +189,10 @@ func (ui *clientUI) refreshCurrentNode() {
 	}
 	list, def, err := config.ListProfiles()
 	if err != nil || len(list) == 0 {
-		ui.currentNode.SetText("当前节点：还没有节点。请先导入。")
+		ui.currentNode.SetText("当前节点：还没有节点。请先用剪贴板、粘贴或订阅导入。若提示缺少 sing-box，点「复制获取命令」。")
+		if ui.latencyBtn != nil {
+			ui.latencyBtn.SetText(errs.LatencyMark(0, false))
+		}
 		return
 	}
 	id := ui.activeProfile
@@ -183,9 +226,15 @@ func (ui *clientUI) refreshCurrentNode() {
 		}
 		mark := errs.LatencyMark(p.LatencyMs, p.ID == fastestID && p.LatencyMs > 0)
 		ui.currentNode.SetText(fmt.Sprintf("当前节点：%s · %s · %s · %s %s", p.Name, proto, where, mark, note))
+		if ui.latencyBtn != nil {
+			ui.latencyBtn.SetText(mark)
+		}
 		return
 	}
-	ui.currentNode.SetText("当前节点：还没有节点。请先导入。")
+	ui.currentNode.SetText("当前节点：还没有节点。请先用剪贴板、粘贴或订阅导入。若提示缺少 sing-box，点「复制获取命令」。")
+	if ui.latencyBtn != nil {
+		ui.latencyBtn.SetText(errs.LatencyMark(0, false))
+	}
 }
 
 func (ui *clientUI) nodeForConnect() (*node.Node, error) {

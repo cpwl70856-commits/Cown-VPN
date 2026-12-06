@@ -89,6 +89,7 @@ func (ui *clientUI) configForConnect() (*config.Config, error) {
 }
 
 func (ui *clientUI) importText(text, source string) int {
+	ui.noteAction("导入")
 	parsed, err := node.Parse(text)
 	if err != nil {
 		diag.Record(diag.Category("parse", err.Error()), err.Error())
@@ -127,6 +128,7 @@ func (ui *clientUI) refreshSubscriptionNote() {
 }
 
 func (ui *clientUI) refreshSubscription() {
+	ui.noteAction("刷新订阅")
 	url := ""
 	if ui.settings != nil {
 		url = strings.TrimSpace(ui.settings.SubscriptionURL)

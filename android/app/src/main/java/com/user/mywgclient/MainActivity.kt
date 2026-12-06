@@ -43,6 +43,8 @@ class MainActivity : AppCompatActivity() {
     private var statsBase = ""
     private var lastError = ""
     private var lastErrorCategory = ""
+    private var lastAction = "打开应用"
+    private var sessionNote = ""
     private var subBusy = false
     private val tick = object : Runnable {
         override fun run() {
@@ -155,11 +157,15 @@ class MainActivity : AppCompatActivity() {
         }
         TunnelState.log.observe(this) { binding.logView.text = it.orEmpty() }
 
+        binding.modeHint.movementMethod = android.text.method.ScrollingMovementMethod.getInstance()
+        binding.stats.movementMethod = android.text.method.ScrollingMovementMethod.getInstance()
         binding.modeSimple.setOnClickListener {
+            lastAction = "切换到简单模式"
             UiMode.setSimple(this, true)
             render()
         }
         binding.modeAdvanced.setOnClickListener {
+            lastAction = "切换到高级模式"
             UiMode.setSimple(this, false)
             render()
         }
@@ -176,13 +182,26 @@ class MainActivity : AppCompatActivity() {
             if (rendering) return@setOnCheckedChangeListener
             NodeStore.save(this, NodeStore.load(this).withAutoReconnect(checked))
         }
-        binding.pasteConf.setOnClickListener { askPaste() }
+        binding.pasteConf.setOnClickListener {
+            lastAction = "粘贴"
+            askPaste()
+        }
         binding.importConf.setOnClickListener {
+            lastAction = "导入文件"
             openConf.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
         }
-        binding.scanQr.setOnClickListener { startScan() }
-        binding.subscribe.setOnClickListener { askSubscription() }
-        binding.refreshSub.setOnClickListener { refreshSubscription() }
+        binding.scanQr.setOnClickListener {
+            lastAction = "扫码"
+            startScan()
+        }
+        binding.subscribe.setOnClickListener {
+            lastAction = "订阅"
+            askSubscription()
+        }
+        binding.refreshSub.setOnClickListener {
+            lastAction = "刷新订阅"
+            refreshSubscription()
+        }
         binding.recentLogs.setOnClickListener { showRecentLogs() }
         binding.validateConf.setOnClickListener { validateSelected(announce = true) }
         binding.connect.setOnClickListener { onConnectClicked() }
@@ -214,15 +233,17 @@ class MainActivity : AppCompatActivity() {
             "connected" -> if (connectedAt > 0L) (now - connectedAt) / 1000 else 0L
             else -> 0L
         }
-        binding.status.text = connectionHeadline(status, elapsed)
-        binding.stats.text = when (status) {
+        val headline = connectionHeadline(status, elapsed)
+        if (binding.status.text?.toString() != headline) binding.status.text = headline
+        val statsText = when (status) {
             "connecting" -> connectingDetailLine(elapsed)
             "connected" -> {
-                val duration = "已连接时长 " + formatConnected(elapsed)
+                val duration = "可以正常使用 · 已连接时长 " + formatConnected(elapsed)
                 if (statsBase.isBlank()) duration else "$duration · $statsBase"
             }
-            else -> statsBase
+            else -> if (statsBase.isBlank()) sessionNote else sessionNote + "\n" + statsBase
         }
+        if (binding.stats.text?.toString() != statsText) binding.stats.text = statsText
     }
 
     private fun render() {
@@ -232,28 +253,38 @@ class MainActivity : AppCompatActivity() {
         binding.autoReconnect.isChecked = book.autoReconnect
         rendering = false
         binding.modeSimple.text = getString(if (simple) R.string.mode_simple_current else R.string.mode_simple)
-        binding.modeAdvanced.text = getString(if (simple) R.string.mode_advanced_current else R.string.mode_advanced)
+        binding.modeAdvanced.text = getString(if (simple) R.string.mode_advanced else R.string.mode_advanced_current)
         val statusNow = TunnelState.status.value
         var hint = getString(if (simple) R.string.mode_simple_hint else R.string.mode_advanced_hint)
         if (statusNow == "connected" || statusNow == "connecting") {
             hint += "\n" + getString(R.string.mode_next_connect)
         }
+        if (!simple) hint += "\n" + getString(R.string.node_order_hint)
+        binding.modeHint.text = hint
         binding.routeMode.text = getString(if (UiMode.route(this) == "global") R.string.route_global else R.string.route_split)
         val picked = if (simple) book.simplePick() else book.selectedOrDefault()
+        val note = buildList {
+            if (book.nodes.isEmpty()) add(getString(R.string.first_run_hint))
+            if (!SingBoxRuntime.available) add(getString(R.string.first_run_no_libbox))
+            if (picked != null && simple) {
+                add("将连接：" + picked.name + " · " + picked.protocol + " · " + picked.endpoint.ifBlank { "—" })
+            }
+            add(subscriptionLine(book))
+        }
+        sessionNote = note.joinToString("\n")
         if (picked != null && simple) {
             val fastest = (picked.latencyMs ?: 0) > 0
             val mark = nodeLatencyMark(picked.latencyMs, fastest)
-            hint += "\n将连接：" + picked.name + " · " + picked.protocol + " · " +
-                picked.endpoint.ifBlank { "—" } + "（" + mark + "）"
             binding.probeSimple.visibility = View.VISIBLE
             binding.probeSimple.text = mark
-            binding.probeSimple.setOnClickListener { testLatency(picked) }
+            binding.probeSimple.contentDescription = mark
+            binding.probeSimple.setOnClickListener {
+                lastAction = "刷新延迟"
+                testLatency(picked)
+            }
         } else {
             binding.probeSimple.visibility = View.GONE
         }
-        hint += "\n" + subscriptionLine(book)
-        if (!simple) hint += "\n" + getString(R.string.node_order_hint)
-        binding.modeHint.text = hint
         binding.advancedTools.visibility = if (simple) android.view.View.GONE else android.view.View.VISIBLE
         binding.logView.visibility = if (simple) android.view.View.GONE else android.view.View.VISIBLE
         binding.nodeScroll.visibility = if (simple) android.view.View.GONE else android.view.View.VISIBLE
@@ -270,10 +301,14 @@ class MainActivity : AppCompatActivity() {
             }
             val fastestId = book.nodes.filter { (it.latencyMs ?: 0) > 0 }.minByOrNull { it.latencyMs ?: Int.MAX_VALUE }?.id
             val latency = nodeLatencyMark(node.latencyMs, node.id == fastestId)
-            val prefix = if (badges.isEmpty()) "" else badges.joinToString(" · ") + " · "
-            row.meta.text = getString(R.string.node_meta, prefix, latency)
-            row.meta.setOnClickListener { testLatency(node) }
-            row.testLatency.text = if ((node.latencyMs ?: 0) > 0 || node.latencyMs == -1) "重测延迟" else "刷新延迟"
+            row.meta.text = if (badges.isEmpty()) "" else badges.joinToString(" · ")
+            row.meta.visibility = if (badges.isEmpty()) View.GONE else View.VISIBLE
+            row.meta.setOnClickListener {
+                lastAction = "刷新延迟"
+                testLatency(node)
+            }
+            row.testLatency.text = latency
+            row.testLatency.contentDescription = latency
             row.card.strokeWidth = if (node.id == book.selectedId) stroke else 0
             row.card.setOnClickListener { selectNode(node.id, switchIfConnected = true) }
             row.selectNode.setOnClickListener { selectNode(node.id, switchIfConnected = false) }
@@ -283,10 +318,14 @@ class MainActivity : AppCompatActivity() {
                 render()
             }
             row.renameNode.setOnClickListener { askRename(node) }
-            row.testLatency.setOnClickListener { testLatency(node) }
+            row.testLatency.setOnClickListener {
+                lastAction = "刷新延迟"
+                testLatency(node)
+            }
             row.deleteNode.setOnClickListener { confirmDelete(node) }
             binding.nodeList.addView(row.root)
         }
+        renderLiveStatus()
     }
 
     private fun selectNode(id: String, switchIfConnected: Boolean) {
@@ -307,10 +346,12 @@ class MainActivity : AppCompatActivity() {
     private fun onConnectClicked() {
         val status = TunnelState.status.value
         if (status == "connected" || status == "connecting") {
+            lastAction = "断开"
             pendingSwitchId = null
             TunnelController.enqueueDisconnect(this)
             return
         }
+        lastAction = "连接"
         val book = NodeStore.load(this)
         val node = if (UiMode.isSimple(this)) book.simplePick() else book.selectedOrDefault()
         if (node == null) {
@@ -516,7 +557,7 @@ class MainActivity : AppCompatActivity() {
         }
         subBusy = true
         binding.refreshSub.isEnabled = false
-        binding.refreshSub.text = getString(R.string.sub_refreshing)
+        binding.refreshSub.text = subscriptionButtonText("download")
         show(subscriptionPhaseText("download"))
         io.execute {
             val downloaded = downloadSubscription(url)
@@ -528,7 +569,10 @@ class MainActivity : AppCompatActivity() {
                 return@execute
             }
             runOnUiThread {
-                if (!isDestroyed) show(subscriptionPhaseText("parse"))
+                if (!isDestroyed) {
+                    show(subscriptionPhaseText("parse"))
+                    binding.refreshSub.text = subscriptionButtonText("parse")
+                }
             }
             val parsed = parseSubscription((downloaded as DownloadResult.Body).text)
             runOnUiThread {
@@ -543,13 +587,13 @@ class MainActivity : AppCompatActivity() {
         binding.refreshSub.isEnabled = true
         when (parsed) {
             is SubscriptionResult.Err -> {
-                binding.refreshSub.text = getString(R.string.action_retry_sub)
+                binding.refreshSub.text = subscriptionButtonText("retry")
                 val message = subscriptionFailureText(parsed.message)
                 val category = if (Feedback.categoryFor("subscription", message) == "parse") "parse" else "subscription"
                 showError(category, message)
             }
             is SubscriptionResult.Ok -> {
-                binding.refreshSub.text = getString(R.string.action_refresh_sub)
+                binding.refreshSub.text = subscriptionButtonText("idle")
                 val now = System.currentTimeMillis()
                 val book = NodeStore.load(this)
                 val next = if (refresh) {
@@ -571,10 +615,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun reportSummary(): String {
+        val book = NodeStore.load(this)
+        val node = if (UiMode.isSimple(this)) book.simplePick() else book.selectedOrDefault()
+        return configSummary(
+            UiMode.isSimple(this),
+            UiMode.route(this),
+            book.nodes.size,
+            SingBoxRuntime.available,
+            book.subscriptionUrl.isNotBlank(),
+            node?.protocol.orEmpty(),
+            node?.endpoint.orEmpty(),
+        )
+    }
+
+    private fun buildProblemReport(snippet: String): String {
+        val action = if (lastErrorCategory.isBlank()) "查看最近日志" else lastErrorCategory
+        return Feedback.problemReport(
+            formatLocalTime(System.currentTimeMillis()),
+            "Android " + Build.VERSION.RELEASE,
+            action,
+            failureKindLabel(if (lastError.isBlank()) "other" else failureKind(lastError)),
+            lastError,
+            snippet,
+            binding.status.text?.toString().orEmpty(),
+            lastAction,
+            reportSummary(),
+        )
+    }
+
     private fun showRecentLogs() {
         val raw = Feedback.readRaw(this)
         val density = resources.displayMetrics.density
         val pad = (12 * density).toInt()
+        val screenH = resources.displayMetrics.heightPixels
         val body = android.widget.TextView(this).apply {
             setTextIsSelectable(true)
             setPadding(pad, pad, pad, pad)
@@ -582,13 +656,16 @@ class MainActivity : AppCompatActivity() {
         var selected = "全部"
         val search = EditText(this).apply {
             hint = getString(R.string.logs_search_hint)
+            contentDescription = getString(R.string.logs_search_hint)
             inputType = InputType.TYPE_CLASS_TEXT
+            maxLines = 1
         }
         val spinner = Spinner(this)
         spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, logFilterLabels)
+        spinner.contentDescription = getString(R.string.logs_filter_label)
+        fun visibleLogs(): String = Feedback.filterLogs(raw, selected, search.text?.toString().orEmpty())
         fun refresh() {
-            val filtered = Feedback.filterLogs(raw, selected, search.text?.toString().orEmpty())
-            body.text = "最近日志只保存在本机，已去掉私钥和密码，不会上传。可过滤、搜索，再复制问题报告，贴到 GitHub Issue。\n\n" + filtered
+            body.text = Feedback.feedbackHowTo() + "\n\n" + visibleLogs()
         }
         spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
@@ -603,33 +680,54 @@ class MainActivity : AppCompatActivity() {
             override fun afterTextChanged(s: android.text.Editable?) { refresh() }
         })
         refresh()
+        val copiedNote = android.widget.TextView(this).apply {
+            setPadding(0, pad / 2, 0, 0)
+            text = ""
+        }
+        val buttonHeight = (48 * density).toInt()
+        val copyLogs = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = getString(R.string.action_copy_logs)
+            contentDescription = "copy_logs"
+            minimumHeight = buttonHeight
+            setOnClickListener {
+                copyText(visibleLogs(), "已复制最近日志")
+                copiedNote.text = getString(R.string.copied_local)
+            }
+        }
+        val copyReport = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = getString(R.string.action_copy_report)
+            contentDescription = "copy_report"
+            minimumHeight = buttonHeight
+            setOnClickListener {
+                val report = buildProblemReport(visibleLogs())
+                copyText(report, "已复制问题报告")
+                lastAction = "复制问题报告"
+                copiedNote.text = getString(R.string.copied_local)
+            }
+        }
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val gap = (4 * density).toInt()
+            val full = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            full.bottomMargin = gap
+            addView(copyLogs, full)
+            addView(copyReport, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        body.maxHeight = logsPaneHeightPx(screenH, density)
+        body.movementMethod = android.text.method.ScrollingMovementMethod.getInstance()
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, 0)
-            addView(spinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val wrap = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            addView(spinner, wrap)
             addView(search, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(android.widget.ScrollView(this@MainActivity).apply {
-                addView(body)
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (320 * density).toInt()))
+            addView(actionRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(copiedNote, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.recent_logs_title)
             .setView(column)
-            .setNeutralButton(R.string.action_copy_logs) { _, _ ->
-                copyText(Feedback.filterLogs(raw, selected, search.text?.toString().orEmpty()), "已复制最近日志")
-            }
-            .setNegativeButton(R.string.action_copy_report) { _, _ ->
-                val snippet = Feedback.filterLogs(raw, selected, search.text?.toString().orEmpty())
-                val report = Feedback.problemReport(
-                    formatLocalTime(System.currentTimeMillis()),
-                    "Android",
-                    if (lastErrorCategory.isBlank()) "查看最近日志" else lastErrorCategory,
-                    failureKindLabel(if (lastError.isBlank()) "other" else failureKind(lastError)),
-                    lastError,
-                    snippet,
-                )
-                copyText(report, "已复制问题报告")
-            }
             .setPositiveButton(R.string.action_ok, null)
             .show()
     }
@@ -772,6 +870,7 @@ class MainActivity : AppCompatActivity() {
         for (step in steps) {
             val button = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle)
             button.text = step.label
+            button.contentDescription = step.id
             button.setOnClickListener { runFailureStep(step.id) }
             val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             params.marginEnd = gap

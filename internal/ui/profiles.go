@@ -190,6 +190,7 @@ func (ui *clientUI) showProfileManager() {
 	options := make([]string, 0, len(list))
 	idByLabel := map[string]string{}
 	nameByID := map[string]string{}
+	markByID := map[string]string{}
 	fastestID := ""
 	fastest := 0
 	for _, p := range list {
@@ -203,12 +204,20 @@ func (ui *clientUI) showProfileManager() {
 		if p.ID == defID {
 			label += " ★默认"
 		}
-		label += " · " + errs.LatencyMark(p.LatencyMs, p.ID == fastestID && p.LatencyMs > 0)
+		mark := errs.LatencyMark(p.LatencyMs, p.ID == fastestID && p.LatencyMs > 0)
+		label += " · " + mark
 		options = append(options, label)
 		idByLabel[label] = p.ID
 		nameByID[p.ID] = p.Name
+		markByID[p.ID] = mark
 	}
 	sel := widget.NewSelect(options, nil)
+	latencyBtn := widget.NewButton(errs.LatencyMark(0, false), nil)
+	sel.OnChanged = func(label string) {
+		if mark := markByID[idByLabel[label]]; mark != "" {
+			latencyBtn.SetText(mark)
+		}
+	}
 	sel.SetSelected(options[0])
 
 	renameBtn := widget.NewButton("重命名", func() {
@@ -312,7 +321,7 @@ func (ui *clientUI) showProfileManager() {
 		ui.refreshProfileSelect()
 		ui.appendLog("info", "已切换节点: "+n.Name)
 	})
-	latencyBtn := widget.NewButton("刷新延迟", func() {
+	latencyBtn.OnTapped = func() {
 		id := idByLabel[sel.Selected]
 		if id == "" {
 			return
@@ -323,9 +332,9 @@ func (ui *clientUI) showProfileManager() {
 			return
 		}
 		ui.probeProfile(id, n.Name, n.Endpoint())
-	})
+	}
 
-	hint := widget.NewLabel("未测的节点标成「未测 · 点此刷新」。选中后点「刷新延迟」。最快的标成「优先」。这是 ICMP ping，不是握手。")
+	hint := widget.NewLabel("延迟按钮会显示「未测 · 点此刷新」或「优先」。选中节点后点它即可重测，不必再找单独的「刷新延迟」。这是 ICMP ping，不是握手。")
 	hint.Wrapping = fyne.TextWrapWord
 	body := container.NewVBox(
 		widget.NewLabel("选择节点："),

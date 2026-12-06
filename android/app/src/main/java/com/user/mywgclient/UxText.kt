@@ -119,7 +119,7 @@ internal fun connectingStep(elapsedSec: Long): String = when {
 }
 
 internal fun connectionHeadline(status: String?, elapsedSec: Long): String = when (status) {
-    "connected" -> "● 已连接 · 已连接时长 " + formatConnected(elapsedSec)
+    "connected" -> "● 已连接 · 可以正常使用 · 已连接时长 " + formatConnected(elapsedSec)
     "connecting" -> "◐ 正在连接 · " + connectingStep(elapsedSec)
     "failed" -> "✕ 连接失败"
     else -> "○ 未连接"
@@ -143,6 +143,73 @@ internal fun connectingDetailLine(elapsedSec: Long): String =
 internal fun subscriptionPhaseText(phase: String): String = when (phase) {
     "parse" -> "正在解析订阅…"
     else -> "正在下载订阅…完成后会继续解析。"
+}
+
+internal fun subscriptionButtonText(phase: String): String = when (phase) {
+    "parse" -> "正在解析…"
+    "download" -> "正在下载…"
+    "retry" -> "重试刷新"
+    else -> "刷新订阅"
+}
+
+/**
+ * Dp from the top of the simple page down to the bottom of the failure-action row.
+ * The long error text sits below the connect button, so it no longer pushes those
+ * buttons off a short screen. The page itself scrolls when the rest does not fit.
+ */
+internal const val failureRowBottomDp = 32 + 56 + 36 + 96 + 48
+
+internal fun failureButtonsFit(heightDp: Int): Boolean = heightDp >= failureRowBottomDp + 16
+
+/** Dialog log pane height. Short screens keep the filter and copy buttons on screen. */
+internal fun logsPaneHeightPx(screenHeightPx: Int, density: Float): Int {
+    val preferred = (screenHeightPx * 0.28f).toInt()
+    val max = (240 * density).toInt()
+    val min = (48 * density).toInt()
+    return preferred.coerceIn(min, max)
+}
+
+/** Host and port only. Share links, userinfo, and key material become a dash. */
+internal fun safeEndpoint(endpoint: String): String {
+    val trimmed = endpoint.trim()
+    if (trimmed.isEmpty()) return "—"
+    val lower = trimmed.lowercase()
+    if (
+        trimmed.contains("://") ||
+        trimmed.contains("[Interface]", ignoreCase = true) ||
+        trimmed.contains("PrivateKey", ignoreCase = true) ||
+        trimmed.contains("PresharedKey", ignoreCase = true) ||
+        lower.contains("password=") ||
+        lower.contains("private_key") ||
+        trimmed.contains("\"outbounds\"")
+    ) {
+        return "—"
+    }
+    val noQuery = trimmed.substringBefore('?').substringBefore('#')
+    val host = if (noQuery.contains("@")) noQuery.substringAfterLast('@') else noQuery
+    if (host.length > 80) return host.take(80)
+    return host
+}
+
+/**
+ * A short, redacted picture of the current setup. No subscription URL, private key, or full config.
+ */
+internal fun configSummary(
+    simple: Boolean,
+    route: String,
+    nodeCount: Int,
+    engineReady: Boolean,
+    hasSubscription: Boolean,
+    protocol: String,
+    endpoint: String,
+): String {
+    val mode = if (simple) "简单模式" else "高级模式"
+    val routeLabel = if (route == "global") "全局" else "分流"
+    val engine = if (engineReady) "连接程序已就绪" else "连接程序未就绪"
+    val sub = if (hasSubscription) "已保存订阅" else "无订阅"
+    val proto = protocol.ifBlank { "—" }
+    val count = if (nodeCount < 0) 0 else nodeCount
+    return "$mode · $routeLabel · 节点 $count 个 · $engine · $sub · $proto · ${safeEndpoint(endpoint)}"
 }
 
 internal fun subscriptionFailureText(message: String): String {

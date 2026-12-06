@@ -151,11 +151,26 @@ func TestFilterAndProblemReport(t *testing.T) {
 		t.Fatal(got)
 	}
 	at := time.Date(2026, 12, 6, 16, 42, 0, 0, time.UTC)
-	report := ProblemReport(at, "桌面", "连接", "网络", "连接超时 PrivateKey = "+key, FilterFeedback(raw, "连接", ""))
+	summary := ConfigSummary(true, "split", 1, false, true, "wireguard", "vpn.example.com:51820")
+	if strings.Contains(summary, "http") || strings.Contains(summary, key) || !strings.Contains(summary, "已保存订阅") || !strings.Contains(summary, "连接程序未就绪") {
+		t.Fatal(summary)
+	}
+	if SafeEndpoint("wireguard://"+key+"@vpn.example.com:51820") != "—" {
+		t.Fatal(SafeEndpoint("wireguard://" + key + "@vpn.example.com:51820"))
+	}
+	poisoned := summary + " PrivateKey = " + key + " https://user:token@example.com/sub"
+	report := ProblemReport(at, "桌面", "连接", "网络", "连接超时 PrivateKey = "+key, FilterFeedback(raw, "连接", ""), IssueContext{
+		Status:     "✕ 连接失败",
+		LastAction: "连接",
+		Summary:    poisoned,
+	})
 	if !strings.Contains(report, "Cown VPN 问题报告") || !strings.Contains(report, "2026-12-06 16:42:00") || !strings.Contains(report, "平台：桌面") {
 		t.Fatal(report)
 	}
-	if strings.Contains(report, key) || !strings.Contains(report, "不会自动上传") || !strings.Contains(report, "GitHub Issue") {
+	if !strings.Contains(report, "当前状态：✕ 连接失败") || !strings.Contains(report, "最后操作：连接") || !strings.Contains(report, "配置摘要：") {
+		t.Fatal(report)
+	}
+	if strings.Contains(report, key) || strings.Contains(report, "token@") || !strings.Contains(report, "不会自动上传") || !strings.Contains(report, "反馈步骤") {
 		t.Fatal(report)
 	}
 }

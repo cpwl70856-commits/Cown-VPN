@@ -105,7 +105,7 @@ func ConnectAdvice(err error) string {
 	lower := strings.ToLower(msg)
 	switch {
 	case strings.Contains(msg, "未找到 sing-box"), strings.Contains(msg, "fetch-sing-box"), strings.Contains(msg, "COWN_SINGBOX"):
-		return "建议：这是缺少程序，不是节点坏了。在仓库根目录运行 ./scripts/fetch-sing-box.sh，或设置 COWN_SINGBOX 后重新打开客户端。"
+		return "建议：这是缺少程序，不是节点坏了。节点仍可以导入。在仓库根目录运行 ./scripts/fetch-sing-box.sh，或点「复制获取命令」。设置 COWN_SINGBOX 后重新打开客户端。"
 	case strings.Contains(msg, "未找到 libbox"), strings.Contains(msg, "fetch_libbox"), strings.Contains(msg, "fetchLibbox"):
 		return "建议：在仓库根目录运行 ./android/scripts/fetch_libbox.sh。脚本会显示下载进度，失败会重试。只有下载失败才需要完整编译环境，生成后要重新编译安装。"
 	case strings.Contains(msg, "缺少字段"), strings.Contains(msg, "配置无效"), strings.Contains(msg, "sing-box 配置"):
@@ -251,7 +251,7 @@ func FormatConnected(d time.Duration) string {
 
 // ConnectedStatus is the simple-mode line after the tunnel is up.
 func ConnectedStatus(d time.Duration) string {
-	return "● 已连接 · 已连接时长 " + FormatConnected(d)
+	return "● 已连接 · 可以正常使用 · 已连接时长 " + FormatConnected(d)
 }
 
 // DisconnectedStatus and FailedStatus are the other simple-mode marks.

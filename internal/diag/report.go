@@ -121,7 +121,8 @@ func EventFor(category, message string) string {
 //
 // 如何把日志反馈回来：在客户端打开「最近日志」，按类别过滤或搜索，再点「复制问题报告」
 // 或「复制错误详情」，粘贴到本仓库的 GitHub Issue。云端测试的结论写在 PR 说明里；
-// 真机测试用同一份问题报告。日志只在本机，本阶段不会上传。不要附上原始配置或私钥。
+// 真机测试用同一份问题报告。多次云端结果用 cown-smoke-v1 汇总。日志只在本机，
+// 本阶段不会上传。不要附上原始配置或私钥。
 func Record(category, message string) {
 	report := Report{
 		Category: strings.TrimSpace(category),
@@ -273,20 +274,90 @@ func feedbackCategoryMatch(line, category string) bool {
 	}
 }
 
+// FeedbackHowTo is the short instruction shown in the log window and pasted reports.
+func FeedbackHowTo() string {
+	return "反馈步骤：打开「最近日志」，按类别过滤或搜索，点「复制问题报告」，粘贴到 GitHub Issue（https://github.com/cpwl70856-commits/Cown-VPN/issues）。云端测试把同一份字段写进 PR 说明；真机测试用这份报告。不要附上私钥或完整配置。"
+}
+
+// IssueContext is extra local state for a pasted report.
+// Summary must already avoid private keys, passwords, and full configs.
+type IssueContext struct {
+	Status     string
+	LastAction string
+	Summary    string
+}
+
+// SafeEndpoint keeps a host:port. Share links and key material become a dash.
+func SafeEndpoint(endpoint string) string {
+	trimmed := strings.TrimSpace(endpoint)
+	if trimmed == "" {
+		return "—"
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(trimmed, "://") || strings.Contains(lower, "[interface]") ||
+		strings.Contains(lower, "privatekey") || strings.Contains(lower, "presharedkey") ||
+		strings.Contains(lower, "password=") || strings.Contains(lower, "private_key") ||
+		strings.Contains(trimmed, "\"outbounds\"") {
+		return "—"
+	}
+	trimmed = strings.SplitN(trimmed, "?", 2)[0]
+	trimmed = strings.SplitN(trimmed, "#", 2)[0]
+	if i := strings.LastIndex(trimmed, "@"); i >= 0 {
+		trimmed = trimmed[i+1:]
+	}
+	if len(trimmed) > 80 {
+		trimmed = trimmed[:80]
+	}
+	return trimmed
+}
+
+// ConfigSummary is a redacted one-line picture of the current setup.
+// It never includes a subscription URL, a private key, or a full config.
+func ConfigSummary(simple bool, route string, nodes int, engineReady, hasSub bool, protocol, endpoint string) string {
+	mode := "高级模式"
+	if simple {
+		mode = "简单模式"
+	}
+	routeLabel := "分流"
+	if route == "global" {
+		routeLabel = "全局"
+	}
+	engine := "连接程序未就绪"
+	if engineReady {
+		engine = "连接程序已就绪"
+	}
+	sub := "无订阅"
+	if hasSub {
+		sub = "已保存订阅"
+	}
+	if strings.TrimSpace(protocol) == "" {
+		protocol = "—"
+	}
+	if nodes < 0 {
+		nodes = 0
+	}
+	return fmt.Sprintf("%s · %s · 节点 %d 个 · %s · %s · %s · %s",
+		mode, routeLabel, nodes, engine, sub, protocol, SafeEndpoint(endpoint))
+}
+
 // ProblemReport is the text a person pastes into a GitHub Issue.
-// Error text and the log snippet are redacted. This function does not upload anything.
+// Error text, the summary, and the log snippet are redacted. This function does not upload anything.
 // Cloud-test notes belong in the PR description. A device test uses this same template.
-func ProblemReport(at time.Time, platform, action, kind, errText, snippet string) string {
+func ProblemReport(at time.Time, platform, action, kind, errText, snippet string, ctx IssueContext) string {
 	if at.IsZero() {
 		at = time.Now()
 	}
 	errText = strings.TrimSpace(Redact(errText))
 	snippet = strings.TrimSpace(Redact(snippet))
+	summary := strings.TrimSpace(Redact(ctx.Summary))
 	if snippet == "" {
 		snippet = "（无）"
 	}
 	if errText == "" {
 		errText = "（无）"
+	}
+	if summary == "" {
+		summary = "（无）"
 	}
 	if strings.TrimSpace(platform) == "" {
 		platform = "未知"
@@ -297,8 +368,16 @@ func ProblemReport(at time.Time, platform, action, kind, errText, snippet string
 	if strings.TrimSpace(kind) == "" {
 		kind = "其他"
 	}
-	return fmt.Sprintf("Cown VPN 问题报告\n时间：%s\n平台：%s\n操作：%s\n错误分类：%s\n错误：%s\n日志片段：\n%s\n说明：以上内容已去掉私钥和密码，只保存在本机。请粘贴到 GitHub Issue 反馈。本阶段不会自动上传。云端测试结论写在 PR 说明；真机测试使用同一模板。",
-		at.Format("2006-01-02 15:04:05"), platform, action, kind, errText, snippet)
+	status := strings.TrimSpace(ctx.Status)
+	if status == "" {
+		status = "（无）"
+	}
+	last := strings.TrimSpace(ctx.LastAction)
+	if last == "" {
+		last = action
+	}
+	return fmt.Sprintf("Cown VPN 问题报告\n时间：%s\n平台：%s\n当前状态：%s\n最后操作：%s\n操作：%s\n错误分类：%s\n错误：%s\n配置摘要：%s\n日志片段：\n%s\n说明：以上内容已去掉私钥和密码，只保存在本机。请粘贴到 GitHub Issue 反馈。本阶段不会自动上传。云端测试结论写在 PR 说明；真机测试使用同一模板。\n%s",
+		at.Format("2006-01-02 15:04:05"), platform, status, last, action, kind, errText, summary, snippet, FeedbackHowTo())
 }
 
 func trimFeedback(path string) {

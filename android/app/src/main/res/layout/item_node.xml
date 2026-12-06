@@ -35,10 +35,18 @@
             android:layout_marginTop="2dp"
             android:textAppearance="?attr/textAppearanceBodySmall" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/testLatency"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:contentDescription="@string/action_latency"
+            android:gravity="start|center_vertical"
+            android:text="@string/latency_unknown" />
+
         <HorizontalScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
             android:scrollbars="none">
 
             <LinearLayout
@@ -66,13 +74,6 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/action_rename" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/testLatency"
-                    style="@style/Widget.Material3.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/action_latency" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/deleteNode"

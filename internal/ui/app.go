@@ -131,6 +131,8 @@ type clientUI struct {
 	simpleBody      fyne.CanvasObject
 	advancedBody    fyne.CanvasObject
 	currentNode     *widget.Label
+	latencyBtn      *widget.Button
+	lastAction      string
 
 	trayStatus     *fyne.MenuItem
 	trayConnect    *fyne.MenuItem
@@ -368,8 +370,9 @@ func (ui *clientUI) build() fyne.CanvasObject {
 	)
 	ui.advancedBody = container.NewBorder(nil, nil, nil, nil, container.NewVBox(row1, row2, row3, row4, form, logBox))
 
-	simpleHint := widget.NewLabel("一键连接。连接时会依次显示准备、启动隧道、等待响应，连上后显示已连接时长。失败时给出原因和下一步。已测过延迟时自动选最快的节点，否则用默认节点。未测的节点可以点「刷新延迟」。")
+	simpleHint := widget.NewLabel("一键连接。连接时会依次显示准备、启动隧道、等待响应。连上后显示「可以正常使用」和已连接时长。失败时给出原因和下一步。已测过延迟时自动选最快的节点，否则用默认节点。延迟按钮会写成「未测 · 点此刷新」或「优先」，点它即可重测。")
 	simpleHint.Wrapping = fyne.TextWrapWord
+	ui.latencyBtn = widget.NewButton("未测 · 点此刷新", ui.refreshVisibleLatency)
 	ui.simpleBody = container.NewVBox(
 		simpleHint,
 		container.NewHBox(
@@ -378,7 +381,7 @@ func (ui *clientUI) build() fyne.CanvasObject {
 			widget.NewButton("导入文件…", ui.importConf),
 			widget.NewButton("订阅链接…", ui.importSubscriptionDialog),
 			widget.NewButton("刷新订阅", ui.refreshSubscription),
-			widget.NewButton("刷新延迟", ui.refreshVisibleLatency),
+			ui.latencyBtn,
 			widget.NewButton("最近日志", ui.showRecentLogs),
 		),
 	)
@@ -484,7 +487,7 @@ func (ui *clientUI) setStatus(s tunnel.Status) {
 	case tunnel.StatusConnected:
 		ui.stopConnectTick()
 		ui.statusDot.SetText("●")
-		ui.statusLabel.SetText("● 已连接")
+		ui.statusLabel.SetText("● 已连接 · 可以正常使用")
 		ui.connectBtn.SetText("断开")
 		ui.connectBtn.Importance = widget.DangerImportance
 		ui.connectBtn.Enable()
@@ -707,9 +710,17 @@ func tunnelHasFull(allowed []string) bool {
 	return false
 }
 
+func (ui *clientUI) noteAction(action string) {
+	if strings.TrimSpace(action) == "" {
+		return
+	}
+	ui.lastAction = action
+}
+
 func (ui *clientUI) toggleConnect() {
 	st := ui.sessionStatus
 	if st == tunnel.StatusConnected || st == tunnel.StatusConnecting || st == tunnel.StatusTesting {
+		ui.noteAction("断开")
 		ui.userStop = true
 		ui.stopWatchers()
 		if ui.engineSess != nil {
@@ -721,6 +732,7 @@ func (ui *clientUI) toggleConnect() {
 		return
 	}
 
+	ui.noteAction("连接")
 	if !ui.connecting.TryLock() {
 		ui.appendLog("warn", "连接操作进行中，忽略重复点击。")
 		return

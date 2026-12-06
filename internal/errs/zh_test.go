@@ -77,7 +77,7 @@ func TestFailureStepsAndStatusText(t *testing.T) {
 	if ConnectingStep(3) != "正在启动隧道" || ConnectingStep(8) != "正在等待节点响应" {
 		t.Fatal(ConnectingStep(8))
 	}
-	if !strings.Contains(ConnectedStatus(65*time.Second), "1分5秒") || DisconnectedStatus() != "○ 未连接" {
+	if !strings.Contains(ConnectedStatus(65*time.Second), "1分5秒") || !strings.Contains(ConnectedStatus(65*time.Second), "可以正常使用") || DisconnectedStatus() != "○ 未连接" {
 		t.Fatal(ConnectedStatus(65 * time.Second))
 	}
 	if LatencyMark(12, true) != "优先 · 12 ms" || LatencyMark(0, false) != "未测 · 点此刷新" || LatencyMark(-1, false) != "无响应 · 点此重测" {
