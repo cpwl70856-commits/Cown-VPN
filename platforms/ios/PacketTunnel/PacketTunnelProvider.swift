@@ -2,6 +2,10 @@ import Foundation
 import NetworkExtension
 import os.log
 
+// Phase 1 does not implement the packet bridge. Node management and export to
+// the official WireGuard app live in the main app. This provider stays an
+// unsigned skeleton for a later Network Extension; do not sign it on this VM.
+
 #if canImport(WGMobile)
 import WGMobile
 #endif

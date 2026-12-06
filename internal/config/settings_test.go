@@ -25,6 +25,8 @@ func TestSettingsRoundTrip(t *testing.T) {
 	s.OnboardingDone = true
 	s.RouteMode = "global"
 	s.AutoReconnect = true
+	s.SubscriptionURL = "https://example.com/sub"
+	s.UIMode = "advanced"
 	if err := SaveSettings(s); err != nil {
 		t.Fatal(err)
 	}
@@ -33,6 +35,9 @@ func TestSettingsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !got.WizardCompleted || !got.OnboardingDone || got.RouteMode != "global" || !got.AutoReconnect {
+		t.Fatalf("%+v", got)
+	}
+	if got.SubscriptionURL != "https://example.com/sub" || got.UIMode != "advanced" {
 		t.Fatalf("%+v", got)
 	}
 	path, _ := SettingsPath()
