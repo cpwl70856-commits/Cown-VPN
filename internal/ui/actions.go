@@ -14,7 +14,9 @@ import (
 
 	"github.com/user/mywgclient/internal/config"
 	"github.com/user/mywgclient/internal/diag"
+	"github.com/user/mywgclient/internal/engine"
 	"github.com/user/mywgclient/internal/errs"
+	"github.com/user/mywgclient/internal/node"
 	"github.com/user/mywgclient/internal/platform"
 	"github.com/user/mywgclient/internal/tunnel"
 )
@@ -162,30 +164,32 @@ func (ui *clientUI) testTUN() {
 
 // testConfig verifies WireGuard handshake without installing full-tunnel routes.
 func (ui *clientUI) testConfig() {
-	st := ui.tun.Status()
-	if st != tunnel.StatusDisconnected {
-		dialog.ShowInformation("测试配置", "请先断开当前连接，再运行「测试配置」（测试不会安装 0.0.0.0/0 路由）。", ui.win)
+	if ui.sessionStatus != tunnel.StatusDisconnected {
+		dialog.ShowInformation("测试配置", "请先断开当前连接，再检查 sing-box 配置。", ui.win)
 		return
 	}
-	cfg, err := ui.formConfig()
+	n, err := ui.selectedNode()
 	if err != nil {
 		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 		return
 	}
-	ui.userStop = false
-	ui.setStatus(tunnel.StatusTesting)
-	ui.appendLog("info", fmt.Sprintf("测试配置：拉起隧道并等待握手（最多 %s），不安装全局路由…", handshakeTestTimeout))
+	text, err := node.Generate(n, ui.routeModeName())
+	if err != nil {
+		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
+		return
+	}
+	ui.appendLog("info", "正在用 sing-box check 检查配置（不打开隧道）…")
 	go func() {
-		err := ui.tun.TestHandshake(cfg, handshakeTestTimeout)
+		err := engine.Check(text)
 		fyne.Do(func() {
-			ui.setStatus(tunnel.StatusDisconnected)
 			if err != nil {
+				diag.Record(diag.Category("connect", err.Error()), err.Error())
 				ui.appendLog("error", "测试配置失败: "+err.Error())
 				dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 				return
 			}
-			ui.appendLog("info", "测试配置成功：已完成握手，隧道已拆除，系统路由未改动。")
-			dialog.ShowInformation("测试配置", "握手成功！\n密钥与 Endpoint 看起来正常。\n已拆除临时隧道，未安装默认路由。", ui.win)
+			ui.appendLog("info", "sing-box check 通过。没有打开隧道。")
+			dialog.ShowInformation("测试配置", "sing-box 认为这份配置有效。\n没有建立 VPN，也没有改系统路由。", ui.win)
 		})
 	}()
 }
@@ -232,15 +236,8 @@ func (ui *clientUI) toggleAutostart(on bool) {
 func (ui *clientUI) importFromClipboard() {
 	clip := strings.TrimSpace(ui.app.Clipboard().Content())
 	if clip == "" {
-		dialog.ShowInformation("剪贴板导入", "剪贴板为空。请先复制完整 WireGuard 配置或 vpn:// 文本。", ui.win)
+		dialog.ShowInformation("剪贴板导入", "剪贴板为空。请先复制节点配置或分享链接。", ui.win)
 		return
 	}
-	cfg, err := config.ParseImportText(clip)
-	if err != nil {
-		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
-		ui.appendLog("error", "剪贴板导入失败: "+err.Error())
-		return
-	}
-	ui.applyImported(cfg, "已从剪贴板一键导入配置")
-	dialog.ShowInformation("导入成功", "已从剪贴板填充配置，可直接连接或先「测试配置」。", ui.win)
+	ui.importText(clip, "剪贴板")
 }

@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -176,7 +175,7 @@ func (ui *clientUI) showWizard() {
 		if err != nil {
 			ui.appendLog("warn", "保存档案失败: "+err.Error())
 		} else {
-			ui.activeProfile = id
+			ui.rememberSelection(id)
 			_ = config.SetDefaultProfile(id)
 			ui.refreshProfileSelect()
 		}
@@ -188,7 +187,7 @@ func (ui *clientUI) showWizard() {
 
 func (ui *clientUI) pasteConfDialog() {
 	entry := widget.NewMultiLineEntry()
-	entry.SetPlaceHolder("在此粘贴完整 WireGuard 配置，或 vpn:// / wireguard:// 文本…")
+	entry.SetPlaceHolder("在此粘贴 WireGuard 配置、多节点列表，或 vpn:// / wireguard:// 文本…")
 	entry.SetMinRowsVisible(14)
 	entry.Wrapping = fyne.TextWrapWord
 
@@ -200,7 +199,7 @@ func (ui *clientUI) pasteConfDialog() {
 		}
 	}
 
-	hint := widget.NewLabel("支持：标准 .conf 文本、vpn:// 前缀、Base64 包装的配置。也可直接点主界面「剪贴板一键导入」。")
+	hint := widget.NewLabel("支持 WireGuard、Clash YAML、sing-box JSON，以及 vmess / vless / trojan / ss / hysteria2 / socks 链接。也可点「剪贴板一键导入」或「订阅链接」。")
 	hint.Wrapping = fyne.TextWrapWord
 	content := container.NewBorder(hint, nil, nil, nil, entry)
 
@@ -208,14 +207,7 @@ func (ui *clientUI) pasteConfDialog() {
 		if !ok {
 			return
 		}
-		cfg, err := config.ParseImportText(entry.Text)
-		if err != nil {
-			dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
-			ui.appendLog("error", "粘贴导入失败: "+err.Error())
-			return
-		}
-		ui.applyImported(cfg, "已从粘贴文本导入配置")
-		dialog.ShowInformation("导入成功", "配置已填充到表单，可直接连接。", ui.win)
+		ui.importText(entry.Text, "粘贴")
 	}, ui.win)
 	d.Resize(fyne.NewSize(640, 480))
 	d.Show()
@@ -232,13 +224,12 @@ func (ui *clientUI) importQRImage() {
 		}
 		defer rc.Close()
 		path := rc.URI().Path()
-		cfg, err := config.LoadQRImage(path)
+		text, err := config.DecodeQRImage(path)
 		if err != nil {
-			dialog.ShowError(fmt.Errorf("%s\n\n提示：请导出/截取清晰的 WireGuard 配置二维码（PNG/JPEG）。", errs.Friendly(err)), ui.win)
+			dialog.ShowError(fmt.Errorf("%s\n\n提示：请导出或截取清晰的节点二维码（PNG/JPEG）。桌面端不打开摄像头。", errs.Friendly(err)), ui.win)
 			ui.appendLog("error", "二维码导入失败: "+err.Error())
 			return
 		}
-		ui.applyImported(cfg, "已从二维码图片导入 "+filepath.Base(path))
-		dialog.ShowInformation("导入成功", "已从二维码识别并填充配置。", ui.win)
+		ui.importText(text, "二维码图片")
 	}, ui.win)
 }
