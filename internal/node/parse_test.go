@@ -234,6 +234,29 @@ func TestGenerateSingBox(t *testing.T) {
 	}
 }
 
+func TestGenerateErrorPaths(t *testing.T) {
+	if _, err := GenerateGroup(nil, "", "split"); err == nil || !strings.Contains(err.Error(), "没有可连接的节点") {
+		t.Fatal(err)
+	}
+	if _, err := GenerateGroup([]*Node{nil}, "甲", "global"); err == nil || !strings.Contains(err.Error(), "没有可连接的节点") {
+		t.Fatal(err)
+	}
+	secret := "secret-value-should-not-leak"
+	_, err := Generate(&Node{Name: "坏", Protocol: "ssr", Password: secret}, "split")
+	if err == nil || !strings.Contains(err.Error(), "不支持的协议") || strings.Contains(err.Error(), secret) {
+		t.Fatal(err)
+	}
+	_, err = Generate(&Node{Name: "空协议", Password: secret}, "split")
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatal(err)
+	}
+	wg := &Node{Name: "wg", Protocol: ProtocolWireGuard, WG: &WGNode{PrivateKey: "not-a-key"}}
+	_, err = Generate(wg, "global")
+	if err == nil || strings.Contains(err.Error(), "not-a-key") {
+		t.Fatal(err)
+	}
+}
+
 func TestPickAndGroup(t *testing.T) {
 	list := []config.ProfileMeta{
 		{ID: "a", LatencyMs: 40},

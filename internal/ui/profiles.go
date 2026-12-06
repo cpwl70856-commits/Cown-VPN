@@ -25,17 +25,23 @@ func (ui *clientUI) refreshProfileSelect() {
 	names = append(names, "（当前表单）")
 	ids = append(ids, "")
 	selected := "（当前表单）"
+	fastestID := ""
+	fastest := 0
+	for _, p := range list {
+		if p.LatencyMs > 0 && (fastest == 0 || p.LatencyMs < fastest) {
+			fastest = p.LatencyMs
+			fastestID = p.ID
+		}
+	}
 	for _, p := range list {
 		label := p.Name
 		if p.ID == defID {
 			label += " ★"
 		}
-		if p.LatencyMs > 0 {
-			label += fmt.Sprintf(" · %dms", p.LatencyMs)
-		} else if p.LatencyMs < 0 {
-			label += " · 无响应"
-		} else if strings.TrimSpace(p.Endpoint) != "" {
-			label += " · 未测"
+		if strings.TrimSpace(p.Endpoint) == "" && p.LatencyMs == 0 {
+			label += " · 无地址"
+		} else {
+			label += " · " + errs.LatencyMark(p.LatencyMs, p.ID == fastestID && p.LatencyMs > 0)
 		}
 		names = append(names, label)
 		ids = append(ids, p.ID)
@@ -183,13 +189,24 @@ func (ui *clientUI) showProfileManager() {
 
 	options := make([]string, 0, len(list))
 	idByLabel := map[string]string{}
+	nameByID := map[string]string{}
+	fastestID := ""
+	fastest := 0
+	for _, p := range list {
+		if p.LatencyMs > 0 && (fastest == 0 || p.LatencyMs < fastest) {
+			fastest = p.LatencyMs
+			fastestID = p.ID
+		}
+	}
 	for _, p := range list {
 		label := p.Name
 		if p.ID == defID {
 			label += " ★默认"
 		}
+		label += " · " + errs.LatencyMark(p.LatencyMs, p.ID == fastestID && p.LatencyMs > 0)
 		options = append(options, label)
 		idByLabel[label] = p.ID
+		nameByID[p.ID] = p.Name
 	}
 	sel := widget.NewSelect(options, nil)
 	sel.SetSelected(options[0])
@@ -200,7 +217,7 @@ func (ui *clientUI) showProfileManager() {
 			return
 		}
 		entry := widget.NewEntry()
-		entry.SetText(strings.TrimSuffix(strings.TrimSuffix(sel.Selected, " ★默认"), " ★"))
+		entry.SetText(nameByID[id])
 		dialog.ShowCustomConfirm("重命名", "确定", "取消", entry, func(ok bool) {
 			if !ok {
 				return
@@ -295,7 +312,7 @@ func (ui *clientUI) showProfileManager() {
 		ui.refreshProfileSelect()
 		ui.appendLog("info", "已切换节点: "+n.Name)
 	})
-	latencyBtn := widget.NewButton("测试延迟", func() {
+	latencyBtn := widget.NewButton("刷新延迟", func() {
 		id := idByLabel[sel.Selected]
 		if id == "" {
 			return
@@ -308,9 +325,12 @@ func (ui *clientUI) showProfileManager() {
 		ui.probeProfile(id, n.Name, n.Endpoint())
 	})
 
+	hint := widget.NewLabel("未测的节点标成「未测 · 点此刷新」。选中后点「刷新延迟」。最快的标成「优先」。这是 ICMP ping，不是握手。")
+	hint.Wrapping = fyne.TextWrapWord
 	body := container.NewVBox(
 		widget.NewLabel("选择节点："),
 		sel,
+		hint,
 		container.NewHBox(switchBtn, defaultBtn, renameBtn, deleteBtn, exportBtn, latencyBtn),
 	)
 	d := dialog.NewCustom("管理节点", "关闭", body, ui.win)

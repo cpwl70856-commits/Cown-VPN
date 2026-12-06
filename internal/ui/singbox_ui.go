@@ -9,6 +9,8 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
 
+	"time"
+
 	"github.com/user/mywgclient/internal/config"
 	"github.com/user/mywgclient/internal/diag"
 	"github.com/user/mywgclient/internal/engine"
@@ -71,12 +73,52 @@ func (ui *clientUI) refreshModeNote() {
 }
 
 func (ui *clientUI) showRecentLogs() {
-	text, err := diag.ReadRecent(40)
+	raw, err := diag.ReadRaw()
 	if err != nil {
 		dialog.ShowError(fmt.Errorf("无法读取最近日志：%s", errs.Friendly(err)), ui.win)
 		return
 	}
-	ui.showTextDialog("最近日志", text)
+	header := widget.NewLabel("最近日志只保存在本机，已去掉私钥和密码，不会上传。可过滤、搜索，再复制问题报告，贴到 GitHub Issue。云端测试写在 PR 说明里；真机测试用同一模板。")
+	header.Wrapping = fyne.TextWrapWord
+	category := widget.NewSelect([]string{"全部", "连接", "解析", "订阅", "缺少程序", "下载"}, nil)
+	category.SetSelected("全部")
+	search := widget.NewEntry()
+	search.SetPlaceHolder("搜索日志")
+	body := widget.NewMultiLineEntry()
+	body.Wrapping = fyne.TextWrapWord
+	body.Disable()
+	refresh := func() {
+		body.SetText(diag.FilterFeedback(raw, category.Selected, search.Text))
+	}
+	category.OnChanged = func(string) { refresh() }
+	search.OnChanged = func(string) { refresh() }
+	refresh()
+	copyLog := widget.NewButton("复制可见日志", func() {
+		ui.app.Clipboard().SetContent(diag.FilterFeedback(raw, category.Selected, search.Text))
+		ui.appendLog("info", "已复制最近日志。内容已脱敏，只在本机，不会上传。")
+	})
+	copyReport := widget.NewButton("复制问题报告", func() {
+		snippet := diag.FilterFeedback(raw, category.Selected, search.Text)
+		kind := "日志"
+		action := "查看最近日志"
+		errText := ""
+		if ui.failDetail != nil {
+			errText = ui.failDetail.Text
+		}
+		if errText != "" {
+			kind = errs.FailureKindLabel(errs.FailureKind(errText))
+			action = "连接"
+		}
+		report := diag.ProblemReport(time.Now(), "桌面", action, kind, errText, snippet)
+		ui.app.Clipboard().SetContent(report)
+		diag.Record("feedback", "已复制问题报告")
+		ui.appendLog("info", "已复制问题报告。请粘贴到 GitHub Issue。本阶段不会上传。")
+	})
+	top := container.NewVBox(header, category, search, container.NewHBox(copyLog, copyReport))
+	content := container.NewBorder(top, nil, nil, nil, container.NewScroll(body))
+	d := dialog.NewCustom("最近日志", "关闭", content, ui.win)
+	d.Resize(fyne.NewSize(720, 560))
+	d.Show()
 }
 
 func (ui *clientUI) noteMissingEngine() {
@@ -119,6 +161,14 @@ func (ui *clientUI) refreshCurrentNode() {
 	if id == "" {
 		id = def
 	}
+	fastestID := ""
+	fastest := 0
+	for _, p := range list {
+		if p.LatencyMs > 0 && (fastest == 0 || p.LatencyMs < fastest) {
+			fastest = p.LatencyMs
+			fastestID = p.ID
+		}
+	}
 	for _, p := range list {
 		if p.ID != id {
 			continue
@@ -131,7 +181,8 @@ func (ui *clientUI) refreshCurrentNode() {
 		if where == "" {
 			where = "—"
 		}
-		ui.currentNode.SetText(fmt.Sprintf("当前节点：%s · %s · %s %s", p.Name, proto, where, note))
+		mark := errs.LatencyMark(p.LatencyMs, p.ID == fastestID && p.LatencyMs > 0)
+		ui.currentNode.SetText(fmt.Sprintf("当前节点：%s · %s · %s · %s %s", p.Name, proto, where, mark, note))
 		return
 	}
 	ui.currentNode.SetText("当前节点：还没有节点。请先导入。")

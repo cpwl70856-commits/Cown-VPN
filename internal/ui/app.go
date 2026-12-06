@@ -110,22 +110,27 @@ type clientUI struct {
 	listenPort *widget.Entry
 	mtu        *widget.Entry
 
-	connectBtn    *widget.Button
-	statsStop     chan struct{}
-	watchStop     chan struct{}
-	userStop      bool
-	connecting    sync.Mutex // prevent double-connect races from tray+button
-	sessionStatus tunnel.Status
-	engineSess    *engine.Session
-	modeSelect    *widget.Select
-	modeNote      *widget.Label
-	failDetail    *widget.Label
-	subNote       *widget.Label
-	connectFailed bool
-	pageHost      *fyne.Container
-	simpleBody    fyne.CanvasObject
-	advancedBody  fyne.CanvasObject
-	currentNode   *widget.Label
+	connectBtn      *widget.Button
+	statsStop       chan struct{}
+	watchStop       chan struct{}
+	userStop        bool
+	connecting      sync.Mutex // prevent double-connect races from tray+button
+	sessionStatus   tunnel.Status
+	engineSess      *engine.Session
+	modeSelect      *widget.Select
+	modeNote        *widget.Label
+	failDetail      *widget.Label
+	subNote         *widget.Label
+	connectFailed   bool
+	failBox         *fyne.Container
+	connectTickStop chan struct{}
+	connectStarted  time.Time
+	connectDetail   string
+	subBusy         bool
+	pageHost        *fyne.Container
+	simpleBody      fyne.CanvasObject
+	advancedBody    fyne.CanvasObject
+	currentNode     *widget.Label
 
 	trayStatus     *fyne.MenuItem
 	trayConnect    *fyne.MenuItem
@@ -271,6 +276,8 @@ func newClientUI(a fyne.App, w fyne.Window, t *tunnel.Tunnel) *clientUI {
 	ui.failDetail = widget.NewLabel("")
 	ui.failDetail.Wrapping = fyne.TextWrapWord
 	ui.failDetail.Hide()
+	ui.failBox = container.NewHBox()
+	ui.failBox.Hide()
 	ui.subNote = widget.NewLabel("")
 	ui.subNote.Wrapping = fyne.TextWrapWord
 	ui.setStatus(tunnel.StatusDisconnected)
@@ -294,6 +301,7 @@ func (ui *clientUI) build() fyne.CanvasObject {
 		container.NewHBox(ui.handshakeLbl, widget.NewLabel("  |  "), ui.connectedLbl),
 		ui.progress,
 		ui.failDetail,
+		ui.failBox,
 		ui.privBanner,
 	)
 
@@ -360,7 +368,7 @@ func (ui *clientUI) build() fyne.CanvasObject {
 	)
 	ui.advancedBody = container.NewBorder(nil, nil, nil, nil, container.NewVBox(row1, row2, row3, row4, form, logBox))
 
-	simpleHint := widget.NewLabel("一键连接。已测过延迟时自动选最快的节点，否则用默认节点，再否则用当前选中的节点。")
+	simpleHint := widget.NewLabel("一键连接。连接时会依次显示准备、启动隧道、等待响应，连上后显示已连接时长。失败时给出原因和下一步。已测过延迟时自动选最快的节点，否则用默认节点。未测的节点可以点「刷新延迟」。")
 	simpleHint.Wrapping = fyne.TextWrapWord
 	ui.simpleBody = container.NewVBox(
 		simpleHint,
@@ -370,6 +378,7 @@ func (ui *clientUI) build() fyne.CanvasObject {
 			widget.NewButton("导入文件…", ui.importConf),
 			widget.NewButton("订阅链接…", ui.importSubscriptionDialog),
 			widget.NewButton("刷新订阅", ui.refreshSubscription),
+			widget.NewButton("刷新延迟", ui.refreshVisibleLatency),
 			widget.NewButton("最近日志", ui.showRecentLogs),
 		),
 	)
@@ -470,10 +479,12 @@ func (ui *clientUI) setStatus(s tunnel.Status) {
 		ui.failDetail.SetText("")
 		ui.failDetail.Hide()
 	}
+	ui.hideFailureSteps()
 	switch s {
 	case tunnel.StatusConnected:
+		ui.stopConnectTick()
 		ui.statusDot.SetText("●")
-		ui.statusLabel.SetText("已连接")
+		ui.statusLabel.SetText("● 已连接")
 		ui.connectBtn.SetText("断开")
 		ui.connectBtn.Importance = widget.DangerImportance
 		ui.connectBtn.Enable()
@@ -485,9 +496,11 @@ func (ui *clientUI) setStatus(s tunnel.Status) {
 	case tunnel.StatusConnecting, tunnel.StatusTesting:
 		ui.statusDot.SetText("◐")
 		if s == tunnel.StatusTesting {
+			ui.stopConnectTick()
 			ui.statusLabel.SetText("测试配置中…")
 		} else {
-			ui.statusLabel.SetText("正在连接…")
+			ui.statusLabel.SetText(errs.ConnectingStatus(ui.connectDetail, 0))
+			ui.startConnectTick()
 		}
 		ui.connectBtn.SetText("取消")
 		ui.connectBtn.Importance = widget.MediumImportance
@@ -497,8 +510,9 @@ func (ui *clientUI) setStatus(s tunnel.Status) {
 		ui.setFormEnabled(false)
 		ui.updateTrayMenu(s)
 	default:
+		ui.stopConnectTick()
 		ui.statusDot.SetText("○")
-		ui.statusLabel.SetText("未连接")
+		ui.statusLabel.SetText(errs.DisconnectedStatus())
 		ui.connectBtn.SetText("连接")
 		ui.connectBtn.Importance = widget.HighImportance
 		ui.connectBtn.Enable()
@@ -529,11 +543,13 @@ func (ui *clientUI) showConnectFailed(err error, notify bool) {
 	if advice != "" && !strings.Contains(friendly, advice) {
 		detail += "\n" + advice
 	}
-	ui.statusLabel.SetText("连接失败")
+	ui.statusDot.SetText("✕")
+	ui.statusLabel.SetText(errs.FailedStatus(err.Error()))
 	if ui.failDetail != nil {
 		ui.failDetail.SetText(detail)
 		ui.failDetail.Show()
 	}
+	ui.showFailureSteps(err.Error())
 	if ui.trayStatus != nil {
 		ui.trayStatus.Label = "状态: 连接失败"
 		ui.refreshTrayMenu()
@@ -745,7 +761,6 @@ func (ui *clientUI) beginConnect(n *node.Node, isReconnect bool) {
 		ui.showConnectFailed(genErr, true)
 		return
 	}
-	ui.setStatus(tunnel.StatusConnecting)
 	name := strings.TrimSpace(n.Name)
 	if name == "" {
 		name = n.Endpoint()
@@ -753,7 +768,8 @@ func (ui *clientUI) beginConnect(n *node.Node, isReconnect bool) {
 	if name == "" {
 		name = "当前节点"
 	}
-	ui.statusLabel.SetText(fmt.Sprintf("正在连接 %s（%s，%s）…", name, n.Protocol, modeLabel(mode)))
+	ui.connectDetail = fmt.Sprintf("%s（%s，%s）", name, n.Protocol, modeLabel(mode))
+	ui.setStatus(tunnel.StatusConnecting)
 	target := n.Endpoint()
 	if target == "" {
 		target = n.Name
@@ -841,7 +857,12 @@ func (ui *clientUI) startStats() {
 					ui.txLabel.SetText("↑ —")
 					ui.rateLabel.SetText("速率由 sing-box 记录")
 					ui.handshakeLbl.SetText("引擎: sing-box " + node.SingBoxVersion)
-					ui.connectedLbl.SetText("已连接时长: " + formatDurationSince(started))
+					elapsed := time.Since(started).Round(time.Second)
+					ui.connectedLbl.SetText("已连接时长: " + errs.FormatConnected(elapsed))
+					if ui.simpleMode() {
+						ui.statusDot.SetText("●")
+						ui.statusLabel.SetText(errs.ConnectedStatus(elapsed))
+					}
 					if ui.trayStatus != nil {
 						ui.trayStatus.Label = "状态: 已连接 · sing-box"
 						ui.refreshTrayMenu()
@@ -1053,14 +1074,141 @@ func formatDurationSince(t time.Time) string {
 	if d < 0 {
 		d = 0
 	}
-	h := int(d.Hours())
-	m := int(d.Minutes()) % 60
-	s := int(d.Seconds()) % 60
-	if h > 0 {
-		return fmt.Sprintf("%d小时%d分%d秒", h, m, s)
+	return errs.FormatConnected(d)
+}
+
+func (ui *clientUI) startConnectTick() {
+	ui.stopConnectTick()
+	ui.connectStarted = time.Now()
+	ui.connectTickStop = make(chan struct{})
+	stop := ui.connectTickStop
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				fyne.Do(func() {
+					if ui.sessionStatus != tunnel.StatusConnecting {
+						return
+					}
+					elapsed := int(time.Since(ui.connectStarted).Seconds())
+					ui.statusDot.SetText("◐")
+					ui.statusLabel.SetText(errs.ConnectingStatus(ui.connectDetail, elapsed))
+				})
+			}
+		}
+	}()
+}
+
+func (ui *clientUI) stopConnectTick() {
+	if ui.connectTickStop != nil {
+		close(ui.connectTickStop)
+		ui.connectTickStop = nil
 	}
-	if m > 0 {
-		return fmt.Sprintf("%d分%d秒", m, s)
+}
+
+func (ui *clientUI) hideFailureSteps() {
+	if ui.failBox == nil {
+		return
 	}
-	return fmt.Sprintf("%d秒", s)
+	ui.failBox.Objects = nil
+	ui.failBox.Hide()
+	ui.failBox.Refresh()
+}
+
+func (ui *clientUI) showFailureSteps(message string) {
+	if ui.failBox == nil {
+		return
+	}
+	steps := errs.FailureSteps(message)
+	objs := make([]fyne.CanvasObject, 0, len(steps))
+	for _, step := range steps {
+		step := step
+		objs = append(objs, widget.NewButton(step.Label, func() {
+			ui.runFailureStep(step.ID, message)
+		}))
+	}
+	ui.failBox.Objects = objs
+	if len(objs) == 0 {
+		ui.failBox.Hide()
+	} else {
+		ui.failBox.Show()
+	}
+	ui.failBox.Refresh()
+}
+
+func (ui *clientUI) runFailureStep(id, message string) {
+	switch id {
+	case "retry":
+		ui.connectFailed = false
+		ui.toggleConnect()
+	case "copy_command":
+		ui.app.Clipboard().SetContent(errs.RecoveryCommand(message))
+		ui.appendLog("info", "已复制获取命令。命令不含私钥。")
+	case "open_logs":
+		ui.showRecentLogs()
+	case "refresh_sub":
+		ui.refreshSubscription()
+	case "copy_error":
+		ui.app.Clipboard().SetContent(diag.Redact(message))
+		diag.Record("feedback", "已复制错误详情")
+		ui.appendLog("info", "已复制错误详情。内容已脱敏，只在本机，不会上传。")
+	case "test_latency":
+		ui.refreshVisibleLatency()
+	}
+}
+
+func (ui *clientUI) refreshVisibleLatency() {
+	list, def, err := config.ListProfiles()
+	if err != nil || len(list) == 0 {
+		dialog.ShowInformation("延迟", "还没有节点。请先导入。", ui.win)
+		return
+	}
+	id := ui.activeProfile
+	if ui.simpleMode() {
+		if picked := node.Pick(list, def, ui.activeProfile); picked != "" {
+			id = picked
+		}
+	}
+	if id == "" {
+		id = def
+	}
+	if id == "" {
+		id = list[0].ID
+	}
+	name, endpoint := "", ""
+	for _, p := range list {
+		if p.ID == id {
+			name = p.Name
+			endpoint = p.Endpoint
+			break
+		}
+	}
+	ui.probeProfile(id, name, endpoint)
+}
+
+// showCopyableError shows a parse or subscription failure with copy and, when
+// allowRetry is set, a button that runs the saved subscription again.
+// The caller records the redacted line. This dialog does not upload it.
+func (ui *clientUI) showCopyableError(title, message string, allowRetry bool) {
+	text := widget.NewLabel(message)
+	text.Wrapping = fyne.TextWrapWord
+	copy := widget.NewButton("复制错误详情", func() {
+		ui.app.Clipboard().SetContent(diag.Redact(message))
+		diag.Record("feedback", "已复制错误详情")
+	})
+	buttons := []fyne.CanvasObject{copy}
+	if allowRetry {
+		buttons = append(buttons, widget.NewButton("重试刷新", func() {
+			ui.refreshSubscription()
+		}))
+	}
+	buttons = append(buttons, widget.NewButton("打开最近日志", ui.showRecentLogs))
+	box := container.NewVBox(text, container.NewHBox(buttons...))
+	d := dialog.NewCustom(title, "关闭", box, ui.win)
+	d.Resize(fyne.NewSize(560, 320))
+	d.Show()
 }

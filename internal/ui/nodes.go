@@ -92,8 +92,8 @@ func (ui *clientUI) importText(text, source string) int {
 	parsed, err := node.Parse(text)
 	if err != nil {
 		diag.Record(diag.Category("parse", err.Error()), err.Error())
-		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 		ui.appendLog("error", source+"导入失败: "+err.Error())
+		ui.showCopyableError(source+"导入失败", errs.Friendly(err), false)
 		return 0
 	}
 	return ui.addImportedNodes(parsed, source)
@@ -137,28 +137,45 @@ func (ui *clientUI) refreshSubscription() {
 	}
 	if _, err := config.ValidateSubscriptionURL(url); err != nil {
 		diag.Record("subscription", err.Error())
-		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
+		ui.showCopyableError("刷新订阅", errs.SubscriptionFailure(errs.Friendly(err)), true)
 		return
 	}
-	ui.appendLog("info", "正在刷新订阅…")
+	if ui.subBusy {
+		ui.subNote.SetText(errs.SubscriptionPhase("download"))
+		return
+	}
+	ui.subBusy = true
+	ui.subNote.SetText(errs.SubscriptionPhase("download"))
+	ui.appendLog("info", errs.SubscriptionPhase("download"))
 	go func() {
 		body, err := config.FetchSubscription(context.Background(), url)
 		fyne.Do(func() {
 			if err != nil {
+				ui.subBusy = false
 				diag.Record(diag.Category("subscription", err.Error()), err.Error())
-				dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
+				shown := errs.SubscriptionFailure(errs.Friendly(err))
+				ui.subNote.SetText(shown)
 				ui.appendLog("error", "订阅刷新失败: "+err.Error())
+				ui.showCopyableError("订阅刷新失败", shown, true)
 				return
 			}
+			ui.subNote.SetText(errs.SubscriptionPhase("parse"))
+			ui.appendLog("info", errs.SubscriptionPhase("parse"))
 			parsed, perr := node.Parse(body)
+			ui.subBusy = false
 			if perr != nil {
 				diag.Record(diag.Category("parse", perr.Error()), perr.Error())
-				dialog.ShowError(fmt.Errorf("%s", errs.Friendly(perr)), ui.win)
+				shown := errs.SubscriptionFailure(errs.Friendly(perr))
+				ui.subNote.SetText(shown)
 				ui.appendLog("error", "订阅刷新失败: "+perr.Error())
+				ui.showCopyableError("订阅刷新失败", shown, true)
 				return
 			}
 			if ui.addImportedNodesMode(parsed, "订阅刷新", true) > 0 {
 				ui.rememberSubscription(url, true)
+				diag.Record("subscription", "订阅刷新成功")
+			} else if ui.subNote != nil {
+				ui.subNote.SetText("订阅已下载，但没有写入节点。可以再点「刷新订阅」。")
 			}
 		})
 	}()
@@ -261,18 +278,25 @@ func (ui *clientUI) importSubscriptionDialog() {
 			return
 		}
 		ui.rememberSubscription(raw, false)
-		ui.appendLog("info", "正在下载订阅…")
+		ui.subNote.SetText(errs.SubscriptionPhase("download"))
+		ui.appendLog("info", errs.SubscriptionPhase("download"))
 		go func() {
 			body, err := config.FetchSubscription(context.Background(), raw)
 			fyne.Do(func() {
 				if err != nil {
 					diag.Record(diag.Category("subscription", err.Error()), err.Error())
-					dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
+					shown := errs.SubscriptionFailure(errs.Friendly(err))
+					ui.subNote.SetText(shown)
 					ui.appendLog("error", "订阅下载失败: "+err.Error())
+					ui.showCopyableError("订阅下载失败", shown, true)
 					return
 				}
+				ui.subNote.SetText(errs.SubscriptionPhase("parse"))
 				if ui.importText(body, "订阅") > 0 {
 					ui.rememberSubscription(raw, true)
+					diag.Record("subscription", "订阅导入成功")
+				} else if ui.subNote != nil {
+					ui.subNote.SetText("订阅没有导入成功。可以再点「刷新订阅」。")
 				}
 			})
 		}()

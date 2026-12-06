@@ -12,6 +12,9 @@ import java.io.File
  * Starts and stops sing-box. One service per process. Auto-reconnect runs only
  * after the engine has been up and then drops without the user disconnecting
  * and without the system revoking the VPN.
+ *
+ * The branch decisions live in [ConnectSnap] so they can be tested without a device.
+ * Failures are still written to the local redacted feedback.log. Nothing is uploaded.
  */
 internal object TunnelController {
     private const val TAG = "CownVpn"
@@ -21,19 +24,7 @@ internal object TunnelController {
     private var appContext: Context? = null
 
     @Volatile
-    private var userStopped = false
-
-    @Volatile
-    private var desiredUp = false
-
-    @Volatile
-    private var reachedUp = false
-
-    @Volatile
-    private var reconnectArmed = false
-
-    @Volatile
-    private var reconnectAttempt = 0
+    private var snap = ConnectSnap()
 
     @Volatile
     private var reconnectQueued = false
@@ -41,79 +32,62 @@ internal object TunnelController {
     private val reconnectTask = Runnable {
         reconnectQueued = false
         val ctx = appContext ?: return@Runnable
-        if (userStopped || !desiredUp || !reconnectArmed) return@Runnable
-        if (!NodeStore.load(ctx).autoReconnect) return@Runnable
-        if (reconnectAttempt >= 5) {
-            desiredUp = false
-            reconnectArmed = false
-            reachedUp = false
+        val node = connectTarget(ctx)
+        val auto = NodeStore.load(ctx).autoReconnect
+        val result = snapOnRetry(snap, auto, node != null)
+        snap = result.snap
+        if (result.gaveUp) {
             TunnelState.message.postValue(ctx.getString(R.string.reconnect_gave_up))
             return@Runnable
         }
-        reconnectAttempt += 1
-        val node = connectTarget(ctx)
-        if (node == null) {
-            desiredUp = false
-            reconnectArmed = false
+        if (result.missingNode) {
             TunnelState.message.postValue(ctx.getString(R.string.err_no_node))
             return@Runnable
         }
+        if (!result.proceed || node == null) return@Runnable
         TunnelState.status.postValue("connecting")
-        TunnelState.message.postValue(ctx.getString(R.string.reconnecting, reconnectAttempt))
+        TunnelState.message.postValue(ctx.getString(R.string.reconnecting, snap.reconnectAttempt))
         bringUp(ctx, node, reconnecting = true)
     }
 
     fun enqueueConnect(context: Context, node: WgNode) {
         val app = context.applicationContext
         appContext = app
-        userStopped = false
-        desiredUp = true
-        reachedUp = false
-        reconnectArmed = false
-        reconnectAttempt = 0
+        snap = snapOnConnect(snap)
         cancelReconnect()
-        TunnelState.status.postValue("connecting")
+        TunnelState.status.postValue(snap.status)
         bringUp(app, node, reconnecting = false)
     }
 
     fun enqueueDisconnect(context: Context) {
         val app = context.applicationContext
         appContext = app
-        userStopped = true
-        desiredUp = false
-        reachedUp = false
-        reconnectArmed = false
+        snap = snapOnUserStop(snap)
         cancelReconnect()
         bringDown(app)
         TunnelState.message.postValue("")
     }
 
     fun noteRevoked() {
-        userStopped = true
-        desiredUp = false
-        reachedUp = false
-        reconnectArmed = false
+        snap = snapOnUserStop(snap)
         cancelReconnect()
-        TunnelState.status.postValue("disconnected")
+        TunnelState.status.postValue(snap.status)
     }
 
     fun noteEngineUp() {
-        reachedUp = true
-        reconnectArmed = false
-        reconnectAttempt = 0
+        snap = snapOnEngineUp(snap)
         TunnelState.status.postValue("connected")
         TunnelState.stats.postValue("sing-box $SING_BOX_VERSION")
         TunnelState.message.postValue("")
     }
 
     fun noteEngineDropped() {
-        if (userStopped || !desiredUp || !reachedUp) {
-            TunnelState.status.postValue("disconnected")
-            return
-        }
-        reachedUp = false
-        reconnectArmed = true
-        TunnelState.status.postValue("disconnected")
+        val ctx = appContext
+        val auto = ctx != null && NodeStore.load(ctx).autoReconnect
+        val result = snapOnDrop(snap, auto)
+        snap = result.snap
+        TunnelState.status.postValue(snap.status)
+        if (!result.schedule) return
         TunnelState.appendLog("sing-box 已退出，准备重连")
         scheduleReconnect()
     }
@@ -121,25 +95,25 @@ internal object TunnelController {
     fun noteEngineFailure(message: String) {
         val ctx = appContext
         Log.w(TAG, "engine failed")
+        val auto = ctx != null && NodeStore.load(ctx).autoReconnect
+        val result = snapOnFail(snap, auto)
+        snap = result.snap
         val explained = explainFailure(message)
         TunnelState.status.postValue("failed")
         TunnelState.message.postValue(explained)
         TunnelState.appendLog("连接失败：$explained")
-        if (reconnectArmed && desiredUp && !userStopped && reconnectAttempt < 5 && ctx != null && NodeStore.load(ctx).autoReconnect) {
-            Feedback.record(ctx, "reconnect", explained)
+        if (result.schedule) {
+            if (ctx != null) Feedback.record(ctx, "reconnect", explained)
             scheduleReconnect()
             return
         }
-        desiredUp = false
-        reachedUp = false
-        reconnectArmed = false
         TunnelState.stats.postValue("")
         if (ctx != null) Feedback.record(ctx, "connect", explained)
     }
 
     fun publishState() {
         if (SingBoxRuntime.running) {
-            reachedUp = true
+            snap = snap.copy(reachedUp = true)
             TunnelState.status.postValue("connected")
             return
         }
@@ -167,7 +141,7 @@ internal object TunnelController {
                 TunnelState.appendLog("正在连接 ${node.name}（${node.protocol}，$routeLabel）")
             }
         } catch (error: Exception) {
-            if (reconnecting) reconnectArmed = true
+            if (reconnecting) snap = snap.copy(reconnectArmed = true)
             noteEngineFailure(error.message ?: "连接失败")
         }
     }
@@ -180,11 +154,11 @@ internal object TunnelController {
     }
 
     private fun scheduleReconnect() {
-        if (reconnectQueued || userStopped || !desiredUp) return
+        if (reconnectQueued || snap.userStopped || !snap.desiredUp) return
         val ctx = appContext ?: return
         if (!NodeStore.load(ctx).autoReconnect) return
         reconnectQueued = true
-        reconnectArmed = true
+        snap = snap.copy(reconnectArmed = true)
         mainHandler.postDelayed(reconnectTask, 3_000)
     }
 

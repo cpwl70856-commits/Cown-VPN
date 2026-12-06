@@ -33,6 +33,7 @@ Go 侧 gomobile API：`pkg/wgmobile`（`ParseConf` / `BuildUAPI` / `Start` / `St
 3. 把当前节点写成 `.conf`，用系统分享面板交给官方 WireGuard。
 4. 生成二维码，供官方 App「从二维码创建」扫描。二维码内容是完整配置，含私钥。
 5. 打开 `wireguard://`。官方 App 没有公开的「用 URL 导入配置」接口，所以打不开时请改用分享或二维码。
+6. 订阅刷新会显示「正在下载」和「正在解析」。失败时可以「复制错误详情」。本阶段不写 `feedback.log`，也不做 Network Extension 签名。反馈方式见仓库根 README 的「如何反馈问题」。
 
 节点写在 App 的 Application Support `CownNodes/nodes.json`，不要提交真实配置。
 

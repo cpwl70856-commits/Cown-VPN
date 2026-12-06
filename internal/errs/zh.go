@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Friendly wraps an error with a Chinese headline and remediation tip.
@@ -117,6 +118,184 @@ func ConnectAdvice(err error) string {
 	default:
 		return "建议：检查节点和本机网络。可打开「最近日志」查看本机记录（已去掉私钥，不会上传）。"
 	}
+}
+
+// Step is one button shown after a failure. ID is stable for tests and UI.
+// Label is the Chinese text the user sees.
+type Step struct {
+	ID    string
+	Label string
+}
+
+// FailureKind groups a connect error so the UI can show a short reason
+// and a matching set of next steps. It does not include secrets.
+func FailureKind(message string) string {
+	lower := strings.ToLower(message)
+	switch {
+	case strings.Contains(message, "未找到 libbox"), strings.Contains(message, "fetch_libbox"),
+		strings.Contains(message, "fetchLibbox"), strings.Contains(message, "未找到 sing-box"),
+		strings.Contains(message, "fetch-sing-box"), strings.Contains(message, "COWN_SINGBOX"):
+		return "missing-program"
+	case strings.Contains(message, "未授予"), strings.Contains(message, "VPN 权限"),
+		strings.Contains(message, "权限"), strings.Contains(lower, "permission"):
+		return "permission"
+	case strings.Contains(message, "缺少字段"), strings.Contains(message, "配置无效"),
+		strings.Contains(message, "密钥"), strings.Contains(message, "sing-box 配置"):
+		return "config"
+	case strings.Contains(message, "Endpoint"), strings.Contains(message, "无法解析"),
+		strings.Contains(lower, "no such host"):
+		return "endpoint"
+	case strings.Contains(message, "超时"), strings.Contains(lower, "timeout"),
+		strings.Contains(message, "网络"), strings.Contains(message, "不可达"):
+		return "network"
+	default:
+		return "other"
+	}
+}
+
+// FailureKindLabel is the short Chinese name of a FailureKind.
+func FailureKindLabel(kind string) string {
+	switch kind {
+	case "missing-program":
+		return "缺少程序"
+	case "config":
+		return "配置问题"
+	case "permission":
+		return "权限"
+	case "endpoint":
+		return "节点地址"
+	case "network":
+		return "网络"
+	case "parse":
+		return "解析失败"
+	default:
+		return "其他"
+	}
+}
+
+// FailureSteps lists the buttons for a connect failure.
+// Parse failures use ParseSteps instead.
+func FailureSteps(message string) []Step {
+	switch FailureKind(message) {
+	case "missing-program":
+		return []Step{{"copy_command", "复制获取命令"}, {"open_logs", "打开最近日志"}}
+	case "config":
+		return []Step{{"copy_error", "复制错误详情"}, {"refresh_sub", "刷新订阅"}, {"open_logs", "打开最近日志"}}
+	case "permission":
+		return []Step{{"retry", "重试连接"}, {"open_logs", "打开最近日志"}}
+	case "endpoint":
+		return []Step{{"test_latency", "刷新延迟"}, {"retry", "重试连接"}, {"open_logs", "打开最近日志"}}
+	case "network":
+		return []Step{{"retry", "重试连接"}, {"open_logs", "打开最近日志"}}
+	default:
+		return []Step{{"retry", "重试连接"}, {"copy_error", "复制错误详情"}, {"open_logs", "打开最近日志"}}
+	}
+}
+
+// ParseSteps is the button row for a subscription or import parse failure.
+func ParseSteps(allowRetry bool) []Step {
+	if allowRetry {
+		return []Step{{"copy_error", "复制错误详情"}, {"refresh_sub", "重试刷新"}, {"open_logs", "打开最近日志"}}
+	}
+	return []Step{{"copy_error", "复制错误详情"}, {"open_logs", "打开最近日志"}}
+}
+
+// RecoveryCommand is the copy-paste text for a missing sing-box or libbox.
+func RecoveryCommand(message string) string {
+	if strings.Contains(message, "libbox") || strings.Contains(message, "fetch_libbox") || strings.Contains(message, "fetchLibbox") {
+		return "./android/scripts/fetch_libbox.sh\n./gradlew fetchLibbox"
+	}
+	return "./scripts/fetch-sing-box.sh"
+}
+
+// ConnectingStep is the short progress phrase while a connect is in flight.
+// The steps are time-based so the UI can update them without a tunnel.
+func ConnectingStep(elapsedSec int) string {
+	switch {
+	case elapsedSec < 2:
+		return "正在准备连接"
+	case elapsedSec < 6:
+		return "正在启动隧道"
+	default:
+		return "正在等待节点响应"
+	}
+}
+
+// ConnectingStatus is the simple-mode status line while connecting.
+func ConnectingStatus(detail string, elapsedSec int) string {
+	step := ConnectingStep(elapsedSec)
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		return "◐ 正在连接 · " + step
+	}
+	return "◐ 正在连接 " + detail + " · " + step
+}
+
+// FormatConnected renders a duration the same way the status line does.
+func FormatConnected(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	d = d.Round(time.Second)
+	h := int(d.Hours())
+	m := int(d.Minutes()) % 60
+	s := int(d.Seconds()) % 60
+	if h > 0 {
+		return fmt.Sprintf("%d小时%d分%d秒", h, m, s)
+	}
+	if m > 0 {
+		return fmt.Sprintf("%d分%d秒", m, s)
+	}
+	return fmt.Sprintf("%d秒", s)
+}
+
+// ConnectedStatus is the simple-mode line after the tunnel is up.
+func ConnectedStatus(d time.Duration) string {
+	return "● 已连接 · 已连接时长 " + FormatConnected(d)
+}
+
+// DisconnectedStatus and FailedStatus are the other simple-mode marks.
+func DisconnectedStatus() string { return "○ 未连接" }
+
+// FailedStatus includes the classified reason, for example 「缺少程序」.
+func FailedStatus(message string) string {
+	return "✕ 连接失败 · " + FailureKindLabel(FailureKind(message))
+}
+
+// LatencyMark is the node-list delay text. Untested and failed probes stay clickable.
+func LatencyMark(ms int, fastest bool) string {
+	switch {
+	case fastest && ms > 0:
+		return fmt.Sprintf("优先 · %d ms", ms)
+	case ms > 0:
+		return fmt.Sprintf("%d ms · 点此重测", ms)
+	case ms < 0:
+		return "无响应 · 点此重测"
+	default:
+		return "未测 · 点此刷新"
+	}
+}
+
+// SubscriptionPhase is the line shown while a subscription refresh is running.
+func SubscriptionPhase(phase string) string {
+	switch phase {
+	case "parse":
+		return "正在解析订阅…"
+	default:
+		return "正在下载订阅…完成后会继续解析。"
+	}
+}
+
+// SubscriptionFailure appends a retry hint. It does not add a second hint.
+func SubscriptionFailure(message string) string {
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		msg = "订阅刷新失败"
+	}
+	if strings.Contains(msg, "重试刷新") {
+		return msg
+	}
+	return msg + "\n可以点「重试刷新」。失败原因已写入本机日志（已去掉私钥，不会上传）。"
 }
 
 // Wrap annotates err; if err is nil returns nil.

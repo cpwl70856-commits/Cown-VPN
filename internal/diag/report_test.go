@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/user/mywgclient/internal/config"
 )
@@ -109,12 +110,53 @@ func TestEventAndShareRedaction(t *testing.T) {
 	if EventFor("import", "已尝试解析 Clash YAML：缺少字段：uuid") != "parse_failed" {
 		t.Fatal(EventFor("import", "已尝试解析 Clash YAML：缺少字段：uuid"))
 	}
+	if EventFor("feedback", "已复制问题报告") != "issue_report" {
+		t.Fatal(EventFor("feedback", "已复制问题报告"))
+	}
 	if EventFor("subscription", "订阅下载失败：网络") != "download_failed" {
 		t.Fatal(EventFor("subscription", "订阅下载失败：网络"))
 	}
 	field := Redact("节点缺少字段：private_key")
 	if !strings.Contains(field, "private_key") || strings.Contains(field, "已隐藏") {
 		t.Fatal(field)
+	}
+}
+
+func TestFilterAndProblemReport(t *testing.T) {
+	const key = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk="
+	raw := strings.Join([]string{
+		"2026-12-06T00:00:00Z\tconnect\tconnect_failed\t连接超时",
+		"2026-12-06T00:00:01Z\tparse\tparse_failed\t缺少字段：uuid",
+		"2026-12-06T00:00:02Z\tsubscription\tdownload_failed\t订阅下载失败：网络",
+		"2026-12-06T00:00:03Z\tmissing-binary\tmissing_binary\t未找到 sing-box PrivateKey = " + key,
+		"noise without tabs",
+	}, "\n")
+	all := FilterFeedback(raw, "全部", "")
+	if !strings.Contains(all, "connect_failed") || !strings.Contains(all, "parse_failed") || strings.Contains(all, "noise") {
+		t.Fatal(all)
+	}
+	if strings.Contains(all, key) || !strings.Contains(all, "已隐藏") {
+		t.Fatal(all)
+	}
+	if got := FilterFeedback(raw, "解析", "uuid"); !strings.Contains(got, "uuid") || strings.Contains(got, "connect_failed") {
+		t.Fatal(got)
+	}
+	if got := FilterFeedback(raw, "下载", ""); !strings.Contains(got, "download_failed") || strings.Contains(got, "parse_failed") {
+		t.Fatal(got)
+	}
+	if got := FilterFeedback(raw, "连接", "不存在的词"); got != "没有符合条件的日志。" {
+		t.Fatal(got)
+	}
+	if got := FilterFeedback(raw, "缺少程序", ""); !strings.Contains(got, "missing_binary") || strings.Contains(got, key) {
+		t.Fatal(got)
+	}
+	at := time.Date(2026, 12, 6, 16, 42, 0, 0, time.UTC)
+	report := ProblemReport(at, "桌面", "连接", "网络", "连接超时 PrivateKey = "+key, FilterFeedback(raw, "连接", ""))
+	if !strings.Contains(report, "Cown VPN 问题报告") || !strings.Contains(report, "2026-12-06 16:42:00") || !strings.Contains(report, "平台：桌面") {
+		t.Fatal(report)
+	}
+	if strings.Contains(report, key) || !strings.Contains(report, "不会自动上传") || !strings.Contains(report, "GitHub Issue") {
+		t.Fatal(report)
 	}
 }
 

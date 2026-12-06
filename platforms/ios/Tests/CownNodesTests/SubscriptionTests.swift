@@ -107,6 +107,14 @@ final class SubscriptionTests: XCTestCase {
         XCTAssertEqual(endpointHost("vpn.example.com:51820"), "vpn.example.com")
         XCTAssertEqual(subscriptionURLError("file:///tmp/a.conf"), "仅支持 http 或 https 订阅链接")
         XCTAssertNil(subscriptionURLError("https://example.com/sub"))
+        XCTAssertTrue(subscriptionPhaseText("download").contains("正在下载订阅"))
+        XCTAssertEqual(subscriptionPhaseText("parse"), "正在解析订阅…")
+        let hint = subscriptionFailureText("订阅下载失败：网络")
+        XCTAssertTrue(hint.contains("刷新订阅"))
+        XCTAssertEqual(subscriptionFailureText(hint), hint)
+        XCTAssertEqual(connectionMark("connected"), "● 已连接")
+        XCTAssertEqual(connectionMark("failed"), "✕ 连接失败")
+        XCTAssertEqual(connectionMark("other"), "○ 未连接")
     }
 
     private func conf(_ endpoint: String) -> String {

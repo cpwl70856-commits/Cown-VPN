@@ -21,6 +21,10 @@ fun interface FeedbackReporter {
 /**
  * Local log plus a replaceable reporter.
  *
+ * 如何把日志反馈回来：打开「最近日志」，按类别过滤或搜索，再点「复制问题报告」
+ * 或「复制错误详情」，粘贴到本仓库的 GitHub Issue。云端测试的结论写在 PR 说明里；
+ * 真机测试用同一份问题报告。日志只在本机，本阶段不会上传。不要附上原始配置或私钥。
+ *
  * The default reporter does nothing. To hook automatic debug later, set
  * [reporter] once at process start:
  *
@@ -72,6 +76,7 @@ object Feedback {
             "missing-binary" -> "missing_binary"
             "parse" -> "parse_failed"
             "connect", "reconnect" -> "connect_failed"
+            "feedback" -> "issue_report"
             else -> {
                 if (message.contains("下载") && (message.contains("失败") || message.contains("404") || message.contains("网络"))) {
                     "download_failed"
@@ -114,6 +119,58 @@ object Feedback {
         )
         append(context, report, eventFor(report.category, redacted))
         reporter.submit(report)
+    }
+
+    fun readRaw(context: Context): String {
+        val file = File(context.filesDir, "feedback.log")
+        if (!file.isFile) return ""
+        return try {
+            file.readText()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    fun filterLogs(raw: String, category: String, query: String): String {
+        val needle = query.trim().lowercase()
+        val matched = raw.lineSequence().map { it.trim() }.filter { line ->
+            line.contains('\t') && categoryMatch(line, category) &&
+                (needle.isEmpty() || presentLine(line).lowercase().contains(needle))
+        }.map { presentLine(it) }.toList()
+        if (matched.isEmpty()) return "没有符合条件的日志。"
+        return matched.joinToString("\n")
+    }
+
+    fun problemReport(atText: String, platform: String, action: String, kind: String, error: String, snippet: String): String {
+        val safeError = redact(error).trim().ifBlank { "（无）" }
+        val safeSnippet = redact(snippet).trim().ifBlank { "（无）" }
+        val whenText = atText.ifBlank { "未知" }
+        val where = platform.ifBlank { "未知" }
+        val did = action.ifBlank { "未填写" }
+        val why = kind.ifBlank { "其他" }
+        return "Cown VPN 问题报告\n" +
+            "时间：$whenText\n" +
+            "平台：$where\n" +
+            "操作：$did\n" +
+            "错误分类：$why\n" +
+            "错误：$safeError\n" +
+            "日志片段：\n$safeSnippet\n" +
+            "说明：以上内容已去掉私钥和密码，只保存在本机。请粘贴到 GitHub Issue 反馈。本阶段不会自动上传。云端测试结论写在 PR 说明；真机测试使用同一模板。"
+    }
+
+    private fun categoryMatch(line: String, category: String): Boolean {
+        val parts = line.split('\t')
+        val cat = parts.getOrNull(1).orEmpty()
+        val event = parts.getOrNull(2).orEmpty()
+        return when (category.trim()) {
+            "", "all", "全部" -> true
+            "connect", "连接" -> cat == "connect" || cat == "reconnect" || event == "connect_failed"
+            "parse", "解析" -> cat == "parse" || event == "parse_failed"
+            "subscription", "订阅" -> cat == "subscription"
+            "missing", "缺少程序" -> cat == "missing-aar" || cat == "missing-binary" || event == "missing_aar" || event == "missing_binary"
+            "download", "下载" -> event == "download_failed" || line.contains("下载")
+            else -> cat == category || event == category
+        }
     }
 
     fun readRecent(context: Context, limit: Int = 40): String {

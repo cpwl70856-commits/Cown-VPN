@@ -24,6 +24,7 @@ let package = Package(
                 "SubscriptionParser.swift",
                 "NodeBook.swift",
                 "NodeExport.swift",
+                "UxText.swift",
             ]
         ),
         .testTarget(

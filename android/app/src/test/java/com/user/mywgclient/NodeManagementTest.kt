@@ -188,8 +188,9 @@ class NodeManagementTest {
         val decoded = decodeNodeBook(next.encode())
         assertEquals("https://example.com/sub", decoded.subscriptionUrl)
         assertEquals(9L, decoded.subscriptionUpdatedAt)
-        assertEquals("优先 12 ms", nodeLatencyMark(12, true))
-        assertEquals("未测", nodeLatencyMark(null, false))
+        assertEquals("优先 · 12 ms", nodeLatencyMark(12, true))
+        assertEquals("未测 · 点此刷新", nodeLatencyMark(null, false))
+        assertEquals("无响应 · 点此重测", nodeLatencyMark(-1, false))
     }
 
     @Test

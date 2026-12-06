@@ -30,6 +30,12 @@ struct ContentView: View {
                         .foregroundStyle(vpn.isConnected ? .green : .secondary)
                     if !message.isEmpty {
                         Text(message).font(.footnote).foregroundStyle(.orange)
+                        if message.contains("失败") || message.contains("无法解析") || message.contains("缺少") {
+                            Button("复制错误详情") {
+                                UIPasteboard.general.string = message
+                            }
+                            .font(.footnote)
+                        }
                     }
                     Button(vpn.isConnected ? "断开" : "连接当前节点") {
                         Task { await toggleConnect() }
@@ -105,7 +111,7 @@ struct ContentView: View {
                 lastSubUpdate = UserDefaults.standard.string(forKey: Self.subAtKey) ?? ""
                 Task {
                     await vpn.refreshStatus()
-                    statusText = vpn.isConnected ? "已连接" : "未连接"
+                    statusText = connectionMark(vpn.isConnected ? "connected" : "disconnected")
                 }
             }
         }
@@ -200,25 +206,28 @@ struct ContentView: View {
             message = "订阅地址无效"
             return
         }
-        message = "正在下载订阅…"
+        message = subscriptionPhaseText("download")
         do {
             var request = URLRequest(url: url, timeoutInterval: 20)
             request.setValue("CownVPN/0.1", forHTTPHeaderField: "User-Agent")
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                message = "订阅下载失败：服务器返回 \(http.statusCode)"
+                message = subscriptionFailureText("订阅下载失败：服务器返回 \(http.statusCode)")
                 return
             }
             guard let body = String(data: data, encoding: .utf8), !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                message = "订阅内容为空"
+                message = subscriptionFailureText("订阅内容为空")
                 return
             }
+            message = subscriptionPhaseText("parse")
             importText(body, source: refresh ? "订阅刷新" : "订阅", refresh: refresh)
             if message.hasPrefix("已从") {
                 rememberSubscription(raw, updated: true)
+            } else if message.contains("无法解析") || message.contains("缺少") || message.contains("失败") {
+                message = subscriptionFailureText(message)
             }
         } catch {
-            message = "订阅下载失败：请检查网络和链接"
+            message = subscriptionFailureText("订阅下载失败：请检查网络和链接")
         }
     }
 
@@ -267,23 +276,23 @@ struct ContentView: View {
     private func toggleConnect() async {
         if vpn.isConnected {
             await vpn.disconnect()
-            statusText = "未连接"
+            statusText = connectionMark("disconnected")
             return
         }
         guard let node = book.selectedOrDefault() else {
             message = "没有可连接的节点。请先导入，或把配置分享到官方 WireGuard。"
-            statusText = "未连接"
+            statusText = connectionMark("disconnected")
             return
         }
-        statusText = "正在连接…"
+        statusText = connectionMark("connecting")
         do {
             try vpn.saveConfig(node.configText)
             try await vpn.connect()
-            statusText = "已连接"
+            statusText = connectionMark("connected")
             message = ""
         } catch {
-            statusText = "连接失败"
-            message = "连接失败：\(error.localizedDescription)。若尚未签名 Network Extension，请改用分享或二维码，把节点交给官方 WireGuard。"
+            statusText = connectionMark("failed")
+            message = "连接失败：\(error.localizedDescription)。若尚未签名 Network Extension，请改用分享或二维码，把节点交给官方 WireGuard。可以复制这段说明后反馈，本阶段不会上传。"
         }
     }
 

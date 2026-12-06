@@ -1,14 +1,24 @@
 package com.user.mywgclient
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
+import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.Spinner
+import com.google.android.material.button.MaterialButton
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -24,9 +34,22 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private val io = Executors.newSingleThreadExecutor()
+    private val clock = Handler(Looper.getMainLooper())
     private var pendingConnect = false
     private var pendingSwitchId: String? = null
     private var rendering = false
+    private var connectStartedAt = 0L
+    private var connectedAt = 0L
+    private var statsBase = ""
+    private var lastError = ""
+    private var lastErrorCategory = ""
+    private var subBusy = false
+    private val tick = object : Runnable {
+        override fun run() {
+            renderLiveStatus()
+            clock.postDelayed(this, 1000)
+        }
+    }
 
     private val openConf = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -89,19 +112,47 @@ class MainActivity : AppCompatActivity() {
         }
 
         TunnelState.status.observe(this) { status ->
-            binding.status.text = connectionStatusText(status)
+            when (status) {
+                "connecting" -> {
+                    connectedAt = 0L
+                    if (connectStartedAt == 0L) connectStartedAt = System.currentTimeMillis()
+                }
+                "connected" -> {
+                    connectStartedAt = 0L
+                    if (connectedAt == 0L) connectedAt = System.currentTimeMillis()
+                }
+                else -> {
+                    connectStartedAt = 0L
+                    connectedAt = 0L
+                }
+            }
             binding.connect.text = if (status == "connected" || status == "connecting") {
                 getString(R.string.action_disconnect)
             } else {
                 getString(R.string.action_connect)
             }
+            if (status != "failed") hideFailureSteps()
+            renderLiveStatus()
             if (status == "disconnected" && pendingSwitchId != null) {
                 pendingSwitchId = null
                 onConnectClicked()
             }
         }
-        TunnelState.stats.observe(this) { binding.stats.text = it.orEmpty() }
-        TunnelState.message.observe(this) { binding.message.text = it.orEmpty() }
+        TunnelState.stats.observe(this) {
+            statsBase = it.orEmpty()
+            renderLiveStatus()
+        }
+        TunnelState.message.observe(this) { text ->
+            val shown = Feedback.redact(text.orEmpty())
+            binding.message.text = shown
+            binding.message.movementMethod = android.text.method.ScrollingMovementMethod.getInstance()
+            val fromEngine = shown.contains("建议：") || shown.contains("未找到 libbox") || shown.contains("连接失败：")
+            if (TunnelState.status.value == "failed" && fromEngine) {
+                lastError = shown
+                if (lastErrorCategory.isBlank()) lastErrorCategory = "connect"
+                renderFailureSteps(failureSteps(shown))
+            }
+        }
         TunnelState.log.observe(this) { binding.logView.text = it.orEmpty() }
 
         binding.modeSimple.setOnClickListener {
@@ -135,6 +186,7 @@ class MainActivity : AppCompatActivity() {
         binding.recentLogs.setOnClickListener { showRecentLogs() }
         binding.validateConf.setOnClickListener { validateSelected(announce = true) }
         binding.connect.setOnClickListener { onConnectClicked() }
+        clock.post(tick)
         render()
         if (!SingBoxRuntime.available) {
             TunnelState.status.value = "failed"
@@ -149,8 +201,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        clock.removeCallbacks(tick)
         io.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun renderLiveStatus() {
+        val status = TunnelState.status.value
+        val now = System.currentTimeMillis()
+        val elapsed = when (status) {
+            "connecting" -> if (connectStartedAt > 0L) (now - connectStartedAt) / 1000 else 0L
+            "connected" -> if (connectedAt > 0L) (now - connectedAt) / 1000 else 0L
+            else -> 0L
+        }
+        binding.status.text = connectionHeadline(status, elapsed)
+        binding.stats.text = when (status) {
+            "connecting" -> connectingDetailLine(elapsed)
+            "connected" -> {
+                val duration = "已连接时长 " + formatConnected(elapsed)
+                if (statsBase.isBlank()) duration else "$duration · $statsBase"
+            }
+            else -> statsBase
+        }
     }
 
     private fun render() {
@@ -170,8 +242,14 @@ class MainActivity : AppCompatActivity() {
         val picked = if (simple) book.simplePick() else book.selectedOrDefault()
         if (picked != null && simple) {
             val fastest = (picked.latencyMs ?: 0) > 0
+            val mark = nodeLatencyMark(picked.latencyMs, fastest)
             hint += "\n将连接：" + picked.name + " · " + picked.protocol + " · " +
-                picked.endpoint.ifBlank { "—" } + "（" + nodeLatencyMark(picked.latencyMs, fastest) + "）"
+                picked.endpoint.ifBlank { "—" } + "（" + mark + "）"
+            binding.probeSimple.visibility = View.VISIBLE
+            binding.probeSimple.text = mark
+            binding.probeSimple.setOnClickListener { testLatency(picked) }
+        } else {
+            binding.probeSimple.visibility = View.GONE
         }
         hint += "\n" + subscriptionLine(book)
         if (!simple) hint += "\n" + getString(R.string.node_order_hint)
@@ -194,6 +272,8 @@ class MainActivity : AppCompatActivity() {
             val latency = nodeLatencyMark(node.latencyMs, node.id == fastestId)
             val prefix = if (badges.isEmpty()) "" else badges.joinToString(" · ") + " · "
             row.meta.text = getString(R.string.node_meta, prefix, latency)
+            row.meta.setOnClickListener { testLatency(node) }
+            row.testLatency.text = if ((node.latencyMs ?: 0) > 0 || node.latencyMs == -1) "重测延迟" else "刷新延迟"
             row.card.strokeWidth = if (node.id == book.selectedId) stroke else 0
             row.card.setOnClickListener { selectNode(node.id, switchIfConnected = true) }
             row.selectNode.setOnClickListener { selectNode(node.id, switchIfConnected = false) }
@@ -404,26 +484,9 @@ class MainActivity : AppCompatActivity() {
                 showError("subscription", problem)
                 return@askText
             }
-            show(getString(R.string.subscribe_loading))
-            io.execute {
-                val parsed = fetchSubscription(text)
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
-                    when (parsed) {
-                        is SubscriptionResult.Err -> showError("subscription", parsed.message)
-                        is SubscriptionResult.Ok -> {
-                            val now = System.currentTimeMillis()
-                            val book = NodeStore.load(this)
-                                .added(parsed.nodes, now)
-                                .withSubscription(text.trim(), now)
-                            NodeStore.save(this, book)
-                            val extra = if (parsed.skipped > 0) getString(R.string.import_skipped, parsed.skipped) else ""
-                            show(getString(R.string.imported_nodes, parsed.nodes.size, getString(R.string.action_subscribe)) + extra)
-                            render()
-                        }
-                    }
-                }
-            }
+            val existing = NodeStore.load(this)
+            NodeStore.save(this, existing.withSubscription(text.trim(), existing.subscriptionUpdatedAt))
+            beginSubscription(text.trim(), refresh = false)
         }
     }
 
@@ -443,42 +506,130 @@ class MainActivity : AppCompatActivity() {
             showError("subscription", getString(R.string.sub_refresh_need_url))
             return
         }
-        show(getString(R.string.subscribe_loading))
-        val url = book.subscriptionUrl
+        beginSubscription(book.subscriptionUrl, refresh = true)
+    }
+
+    private fun beginSubscription(url: String, refresh: Boolean) {
+        if (subBusy) {
+            show(subscriptionPhaseText("download"), keepSteps = true)
+            return
+        }
+        subBusy = true
+        binding.refreshSub.isEnabled = false
+        binding.refreshSub.text = getString(R.string.sub_refreshing)
+        show(subscriptionPhaseText("download"))
         io.execute {
-            val parsed = fetchSubscription(url)
+            val downloaded = downloadSubscription(url)
+            if (downloaded is DownloadResult.Err) {
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    finishSubscription(refresh, url, SubscriptionResult.Err(downloaded.message))
+                }
+                return@execute
+            }
+            runOnUiThread {
+                if (!isDestroyed) show(subscriptionPhaseText("parse"))
+            }
+            val parsed = parseSubscription((downloaded as DownloadResult.Body).text)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                when (parsed) {
-                    is SubscriptionResult.Err -> showError("subscription", parsed.message)
-                    is SubscriptionResult.Ok -> {
-                        val now = System.currentTimeMillis()
-                        val next = NodeStore.load(this).refreshed(parsed.nodes, now).withSubscription(url, now)
-                        NodeStore.save(this, next)
-                        val extra = if (parsed.skipped > 0) getString(R.string.import_skipped, parsed.skipped) else ""
-                        show(getString(R.string.sub_refreshed, parsed.nodes.size) + extra)
-                        render()
-                    }
+                finishSubscription(refresh, url, parsed)
+            }
+        }
+    }
+
+    private fun finishSubscription(refresh: Boolean, url: String, parsed: SubscriptionResult) {
+        subBusy = false
+        binding.refreshSub.isEnabled = true
+        when (parsed) {
+            is SubscriptionResult.Err -> {
+                binding.refreshSub.text = getString(R.string.action_retry_sub)
+                val message = subscriptionFailureText(parsed.message)
+                val category = if (Feedback.categoryFor("subscription", message) == "parse") "parse" else "subscription"
+                showError(category, message)
+            }
+            is SubscriptionResult.Ok -> {
+                binding.refreshSub.text = getString(R.string.action_refresh_sub)
+                val now = System.currentTimeMillis()
+                val book = NodeStore.load(this)
+                val next = if (refresh) {
+                    book.refreshed(parsed.nodes, now).withSubscription(url, now)
+                } else {
+                    book.added(parsed.nodes, now).withSubscription(url, now)
                 }
+                NodeStore.save(this, next)
+                val extra = if (parsed.skipped > 0) getString(R.string.import_skipped, parsed.skipped) else ""
+                val note = if (refresh) {
+                    getString(R.string.sub_refreshed, parsed.nodes.size)
+                } else {
+                    getString(R.string.imported_nodes, parsed.nodes.size, getString(R.string.action_subscribe))
+                }
+                Feedback.record(this, "subscription", if (refresh) "订阅刷新成功" else "订阅导入成功")
+                show(note + extra)
+                render()
             }
         }
     }
 
     private fun showRecentLogs() {
-        val text = Feedback.readRecent(this, 40)
+        val raw = Feedback.readRaw(this)
         val density = resources.displayMetrics.density
-        val pad = (16 * density).toInt()
-        val view = android.widget.TextView(this).apply {
-            this.text = text
+        val pad = (12 * density).toInt()
+        val body = android.widget.TextView(this).apply {
             setTextIsSelectable(true)
             setPadding(pad, pad, pad, pad)
         }
-        val scroll = android.widget.ScrollView(this).apply {
-            addView(view)
+        var selected = "全部"
+        val search = EditText(this).apply {
+            hint = getString(R.string.logs_search_hint)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val spinner = Spinner(this)
+        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, logFilterLabels)
+        fun refresh() {
+            val filtered = Feedback.filterLogs(raw, selected, search.text?.toString().orEmpty())
+            body.text = "最近日志只保存在本机，已去掉私钥和密码，不会上传。可过滤、搜索，再复制问题报告，贴到 GitHub Issue。\n\n" + filtered
+        }
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                selected = logFilterLabels[position]
+                refresh()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) { refresh() }
+        })
+        refresh()
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, 0)
+            addView(spinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(search, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(android.widget.ScrollView(this@MainActivity).apply {
+                addView(body)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (320 * density).toInt()))
         }
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.recent_logs_title)
-            .setView(scroll)
+            .setView(column)
+            .setNeutralButton(R.string.action_copy_logs) { _, _ ->
+                copyText(Feedback.filterLogs(raw, selected, search.text?.toString().orEmpty()), "已复制最近日志")
+            }
+            .setNegativeButton(R.string.action_copy_report) { _, _ ->
+                val snippet = Feedback.filterLogs(raw, selected, search.text?.toString().orEmpty())
+                val report = Feedback.problemReport(
+                    formatLocalTime(System.currentTimeMillis()),
+                    "Android",
+                    if (lastErrorCategory.isBlank()) "查看最近日志" else lastErrorCategory,
+                    failureKindLabel(if (lastError.isBlank()) "other" else failureKind(lastError)),
+                    lastError,
+                    snippet,
+                )
+                copyText(report, "已复制问题报告")
+            }
             .setPositiveButton(R.string.action_ok, null)
             .show()
     }
@@ -591,19 +742,73 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showError(category: String, message: String) {
-        val shown = if (category == "connect" || category == "missing-aar" || category == "reconnect") {
-            explainFailure(message)
-        } else {
-            message
-        }
+        val connectLike = category == "connect" || category == "missing-aar" || category == "reconnect" ||
+            (category == "permission" && message.contains("VPN"))
+        val explained = if (connectLike) explainFailure(message) else message
+        val shown = Feedback.redact(explained)
+        lastError = shown
+        lastErrorCategory = category
         Feedback.record(this, category, shown)
-        if (category == "connect" || category == "missing-aar" || category == "reconnect") {
-            TunnelState.status.value = "failed"
+        if (connectLike) TunnelState.status.value = "failed"
+        val kind = Feedback.categoryFor(category, shown)
+        val steps = when {
+            connectLike -> failureSteps(shown)
+            kind == "parse" -> parseSteps(category == "subscription" || category == "parse")
+            category == "subscription" -> subscriptionSteps()
+            else -> emptyList()
         }
-        show(shown)
+        show(shown, keepSteps = true)
+        renderFailureSteps(steps)
     }
 
-    private fun show(message: String) {
+    private fun renderFailureSteps(steps: List<NextStep>) {
+        val row = binding.failureActionRow
+        row.removeAllViews()
+        if (steps.isEmpty()) {
+            binding.failureActions.visibility = View.GONE
+            return
+        }
+        val gap = (8 * resources.displayMetrics.density).toInt()
+        for (step in steps) {
+            val button = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle)
+            button.text = step.label
+            button.setOnClickListener { runFailureStep(step.id) }
+            val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            params.marginEnd = gap
+            row.addView(button, params)
+        }
+        binding.failureActions.visibility = View.VISIBLE
+    }
+
+    private fun hideFailureSteps() {
+        binding.failureActionRow.removeAllViews()
+        binding.failureActions.visibility = View.GONE
+    }
+
+    private fun runFailureStep(id: String) {
+        when (id) {
+            "retry" -> onConnectClicked()
+            "copy_command" -> copyText(recoveryCommand(lastError), "已复制获取命令")
+            "open_logs" -> showRecentLogs()
+            "refresh_sub" -> refreshSubscription()
+            "copy_error" -> copyText(lastError, "已复制错误详情")
+            "test_latency" -> {
+                val book = NodeStore.load(this)
+                val node = if (UiMode.isSimple(this)) book.simplePick() else book.selectedOrDefault()
+                if (node == null) showError("connect", getString(R.string.err_no_node)) else testLatency(node)
+            }
+        }
+    }
+
+    private fun copyText(text: String, note: String) {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("cown", Feedback.redact(text)))
+        Feedback.record(this, "feedback", note)
+        show(getString(R.string.copied_local), keepSteps = true)
+    }
+
+    private fun show(message: String, keepSteps: Boolean = false) {
         TunnelState.message.value = message
+        if (!keepSteps) hideFailureSteps()
     }
 }
