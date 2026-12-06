@@ -9,17 +9,24 @@ import (
 
 // Settings persists UI preferences and last successful connection metadata.
 type Settings struct {
-	WizardCompleted  bool      `json:"wizard_completed"`
-	OnboardingDone   bool      `json:"onboarding_done"`
-	RouteMode        string    `json:"route_mode"` // "split" | "global"
-	LastSuccessAt    time.Time `json:"last_success_at,omitempty"`
-	MinimizeToTray   bool      `json:"minimize_to_tray"`
-	AutoReconnect    bool      `json:"auto_reconnect"`
-	LastProfilePath  string    `json:"last_profile_path,omitempty"`
-	DefaultProfileID string    `json:"default_profile_id,omitempty"`
-	Autostart        bool      `json:"autostart"`
-	LogLevel         string    `json:"log_level"` // "all" | "info" | "warn" | "error"
-	FollowSystemTheme bool     `json:"follow_system_theme"`
+	WizardCompleted   bool      `json:"wizard_completed"`
+	OnboardingDone    bool      `json:"onboarding_done"`
+	RouteMode         string    `json:"route_mode"` // "split" | "global"
+	LastSuccessAt     time.Time `json:"last_success_at,omitempty"`
+	MinimizeToTray    bool      `json:"minimize_to_tray"`
+	AutoReconnect     bool      `json:"auto_reconnect"`
+	LastProfilePath   string    `json:"last_profile_path,omitempty"`
+	DefaultProfileID  string    `json:"default_profile_id,omitempty"`
+	SelectedProfileID string    `json:"selected_profile_id,omitempty"`
+	Autostart         bool      `json:"autostart"`
+	LogLevel          string    `json:"log_level"` // "all" | "info" | "warn" | "error"
+	FollowSystemTheme bool      `json:"follow_system_theme"`
+	// UIMode is "simple" or "advanced". Empty settings files stay on the default.
+	UIMode string `json:"ui_mode,omitempty"`
+	// SubscriptionURL is the last http(s) subscription the user imported.
+	// SubscriptionUpdatedAt is the last time that import or a manual refresh succeeded.
+	SubscriptionURL       string    `json:"subscription_url,omitempty"`
+	SubscriptionUpdatedAt time.Time `json:"subscription_updated_at,omitempty"`
 }
 
 // DefaultSettings returns sensible first-run defaults.
@@ -33,6 +40,7 @@ func DefaultSettings() *Settings {
 		Autostart:         false,
 		LogLevel:          "all",
 		FollowSystemTheme: true,
+		UIMode:            "simple",
 	}
 }
 
@@ -67,6 +75,9 @@ func LoadSettings() (*Settings, error) {
 	}
 	if s.LogLevel == "" {
 		s.LogLevel = "all"
+	}
+	if s.UIMode != "advanced" {
+		s.UIMode = "simple"
 	}
 	return s, nil
 }

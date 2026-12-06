@@ -31,6 +31,20 @@ func TestFriendlyHandshake(t *testing.T) {
 	}
 }
 
+func TestConnectAdvice(t *testing.T) {
+	missing := ConnectAdvice(errors.New("未找到 sing-box 1.14.6\n请运行 ./scripts/fetch-sing-box.sh"))
+	if !strings.Contains(missing, "建议：") || !strings.Contains(missing, "fetch-sing-box.sh") {
+		t.Fatal(missing)
+	}
+	configErr := ConnectAdvice(errors.New("节点「甲」缺少字段：uuid（协议 vmess）"))
+	if !strings.Contains(configErr, "配置问题") || !strings.Contains(configErr, "刷新订阅") {
+		t.Fatal(configErr)
+	}
+	if ConnectAdvice(nil) != "" {
+		t.Fatal("nil advice")
+	}
+}
+
 func TestFriendlyDoubleConnect(t *testing.T) {
 	msg := Friendly(errors.New("已处于 connecting 状态，请先断开"))
 	if !strings.Contains(msg, "状态冲突") {

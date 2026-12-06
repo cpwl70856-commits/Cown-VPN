@@ -16,6 +16,11 @@ func Friendly(err error) string {
 	lower := strings.ToLower(msg)
 
 	switch {
+	case strings.Contains(msg, "订阅"), strings.Contains(msg, "不支持该订阅"),
+		strings.Contains(msg, "不支持的协议"), strings.Contains(msg, "缺少字段"),
+		strings.Contains(msg, "无法导出"), strings.Contains(msg, "未找到 sing-box"),
+		strings.Contains(lower, "sing-box"):
+		return msg
 	case strings.Contains(lower, "create tun"), strings.Contains(lower, "operation not permitted"),
 		strings.Contains(lower, "access is denied"), strings.Contains(lower, "permission denied"),
 		strings.Contains(lower, "wintun"):
@@ -71,8 +76,8 @@ func Friendly(err error) string {
 
 	case strings.Contains(lower, "二维码"), strings.Contains(lower, "qr"), strings.Contains(lower, "无法解析"),
 		strings.Contains(lower, "粘贴内容"):
-		return fmt.Sprintf("配置导入失败：%v\n\n请确认内容为完整 WireGuard 文本（含 [Interface]/[Peer]），"+
-			"或清晰的二维码 PNG/JPEG。摄像头实时扫码为后续功能。", err)
+		return fmt.Sprintf("配置导入失败：%v\n\n支持 WireGuard、Clash YAML、sing-box JSON，以及 vmess/vless/trojan/ss/hysteria2/socks 链接。"+
+			"桌面端请导入二维码图片；手机端可以扫码。", err)
 
 	case strings.Contains(lower, "保存"), strings.Contains(lower, "write"), strings.Contains(lower, "permission"),
 		strings.Contains(lower, "mkdir"):
@@ -86,6 +91,31 @@ func Friendly(err error) string {
 
 	default:
 		return fmt.Sprintf("出错：%v\n\n若问题与权限相关，请提权后重试；也可查看「详细日志」或「连接诊断」。", err)
+	}
+}
+
+// ConnectAdvice is a short next step shown under 「连接失败」.
+// It does not repeat a full configuration or a private key.
+func ConnectAdvice(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(msg, "未找到 sing-box"), strings.Contains(msg, "fetch-sing-box"), strings.Contains(msg, "COWN_SINGBOX"):
+		return "建议：这是缺少程序，不是节点坏了。在仓库根目录运行 ./scripts/fetch-sing-box.sh，或设置 COWN_SINGBOX 后重新打开客户端。"
+	case strings.Contains(msg, "未找到 libbox"), strings.Contains(msg, "fetch_libbox"), strings.Contains(msg, "fetchLibbox"):
+		return "建议：在仓库根目录运行 ./android/scripts/fetch_libbox.sh。脚本会显示下载进度，失败会重试。只有下载失败才需要完整编译环境，生成后要重新编译安装。"
+	case strings.Contains(msg, "缺少字段"), strings.Contains(msg, "配置无效"), strings.Contains(msg, "sing-box 配置"):
+		return "建议：这是配置问题。请检查节点是否缺少服务器、端口或密钥，可在高级模式里编辑，或重新导入、刷新订阅。"
+	case strings.Contains(lower, "operation not permitted"), strings.Contains(lower, "permission denied"),
+		strings.Contains(msg, "权限"), strings.Contains(lower, "tun"):
+		return "建议：请用管理员或 sudo 重新启动客户端，然后再点连接。"
+	case strings.Contains(msg, "Endpoint"), strings.Contains(lower, "no such host"), strings.Contains(msg, "无法解析"):
+		return "建议：这像是节点地址问题。请核对服务器和端口，或换一个节点后再连接。"
+	default:
+		return "建议：检查节点和本机网络。可打开「最近日志」查看本机记录（已去掉私钥，不会上传）。"
 	}
 }
 
