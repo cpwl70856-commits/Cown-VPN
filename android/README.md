@@ -16,7 +16,9 @@ Android Studio 工程。连接走 sing-box 1.14.6 的 libbox：`VpnService` 实�
 
 https://github.com/singbox-android/libbox/releases/download/1.14.6/libbox.aar
 
-版本用 `SING_BOX_VERSION` 指定。有同名 Release 且资产名为 `libbox.aar` 就用它；没有时，在同一主版本和次版本里选补丁号最接近的 Release（距离相同用较新的）。1.14.6 的文件大约 114 MB。下载后会检查大小、zip 结构、`AndroidManifest.xml`、`classes.jar` 里的 `io.nekohasekai.libbox`，以及 `jni/*/libbox.so`。
+版本用 `SING_BOX_VERSION` 指定。有同名 Release 且资产名为 `libbox.aar` 就用它；没有时，在同一主版本和次版本里选补丁号最接近的 Release（距离相同用较新的）。同一主版本里如果有更新的补丁或次版本，脚本会提示，但不会自动跨次版本或主版本。1.14.6 的文件大约 114 MB。
+
+下载时会显示百分比或已下载大小。失败会自动重试（默认最多 3 次）。没下完的文件留在 `android/app/libs/libbox.aar.partial`，下次从断点继续。下载后会检查大小、zip 结构、`AndroidManifest.xml`、`classes.jar` 里的 `io.nekohasekai.libbox`，以及 `jni/*/libbox.so`。
 
 SagerNet/sing-box 官方 Release 提供 CLI 和 APK，不附带 `libbox.aar`。这里用的是 singbox-android/libbox 按对应 sing-box 版本发布的预编译包。
 
@@ -66,8 +68,9 @@ Gradle 会从 Maven Central 下载 `com.wireguard.android:tunnel:1.0.20260102`�
 流程：添加节点 → 在列表里选择 → 连接。
 
 - **导入**：粘贴文本、选择文件、扫描二维码，或填写订阅 URL。已有的粘贴和文件导入还在，只是结果会进入节点列表，而不是只留在一个文本框里。
-- **订阅**：应用只向你填写的 http/https 地址发 GET（`User-Agent: CownVPN/0.1`），不把正文转发到别的服务。支持的格式见仓库根目录 README。失败时会写明尝试的格式（Clash YAML、sing-box JSON、分享链接或 wg-quick）和缺少的字段。
-- **模式**：按钮会标出当前是简单模式还是高级模式。简单模式一键连接（有延迟数据时选最快节点，否则默认节点，再否则当前节点）。高级模式保留节点列表，并可以查看 sing-box 配置、路由规则、日志，以及编辑当前节点。已连接时切换模式，下次连接才生效。点连接后，状态会写上节点名、协议和分流/全局。
+- **订阅**：应用只向你填写的 http/https 地址发 GET（`User-Agent: CownVPN/0.1`），不把正文转发到别的服务。支持的格式见仓库根目录 README。失败时会写明尝试的格式（Clash YAML、sing-box JSON、分享链接或 wg-quick）、缺少的字段，以及下一步（补上字段或刷新订阅）。导入成功后可以点「刷新订阅」。界面会显示上次更新时间。同名节点会就地更新。
+- **模式**：按钮会标出当前是简单模式还是高级模式。简单模式一键连接（有延迟数据时选最快节点，否则默认节点，再否则当前节点）。状态会写成「正在连接」「已连接」或「连接失败」；失败时带原因和建议。高级模式保留节点列表，并可以查看 sing-box 配置、路由规则、日志，以及编辑当前节点。切换模式不会中断当前连接，下次连接才按新模式选择。点连接后，状态会写上节点名、协议和分流/全局。
+- **最近日志**：按钮打开本机 `feedback.log` 的末尾。内容已去掉私钥和密码，不会上传。连接失败、解析失败、缺少 libbox、下载失败会写成「时间、类别、事件、说明」。
 - **节点**：列表里可以查看、选择、重命名、删除、设为默认、测试延迟。点卡片在已连接时会先断开再连到新节点。「选择」只改当前节点。
 - **连接**：简单模式用自动选择的节点，高级模式用当前节点，没有当前节点时用默认节点。先请求通知权限（Android 13+），再 `VpnService.prepare`。用户同意后，前台服务启动 libbox。没有 `libbox.aar` 时这里失败，提示运行 `./android/scripts/fetch_libbox.sh` 或 `./gradlew fetchLibbox`。提示里会说明脚本优先尝试下载预编译 AAR，下载失败才需要本机编译，并且要重新编译安装。节点列表仍然可用。
 - **验证**：用 `com.wireguard.config.Config.parse` 检查密钥、Address、DNS、AllowedIPs、Endpoint。`Table`、`PreUp`、`PostUp`、`PreDown`、`PostDown`、`SaveConfig` 会在解析前去掉，因为 Android 的路由来自 AllowedIPs。
@@ -80,7 +83,7 @@ Gradle 会从 Maven Central 下载 `com.wireguard.android:tunnel:1.0.20260102`�
 
 ## 以后接入调试上报
 
-连接失败、解析失败、以及缺少 libbox，都会调用 `Feedback.record`。解析失败的类别是 `parse`，缺少 AAR 是 `missing-aar`。它把脱敏后的一行写到 `feedback.log`，再交给 `Feedback.reporter`。默认 reporter 不上传。要接自动调试，在进程启动时赋值：
+连接失败、解析失败、以及缺少 libbox，都会调用 `Feedback.record`。解析失败的类别是 `parse`，事件是 `parse_failed`；缺少 AAR 是 `missing-aar` / `missing_aar`；连接失败是 `connect_failed`。它把脱敏后的一行写到 `feedback.log`（时间、类别、事件、说明），再交给 `Feedback.reporter`。应用里的「最近日志」只读这个文件。默认 reporter 不上传。要接自动调试，在进程启动时赋值：
 
 ```kotlin
 Feedback.reporter = FeedbackReporter { report ->

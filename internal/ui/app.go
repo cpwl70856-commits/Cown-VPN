@@ -119,6 +119,9 @@ type clientUI struct {
 	engineSess    *engine.Session
 	modeSelect    *widget.Select
 	modeNote      *widget.Label
+	failDetail    *widget.Label
+	subNote       *widget.Label
+	connectFailed bool
 	pageHost      *fyne.Container
 	simpleBody    fyne.CanvasObject
 	advancedBody  fyne.CanvasObject
@@ -265,6 +268,11 @@ func newClientUI(a fyne.App, w fyne.Window, t *tunnel.Tunnel) *clientUI {
 
 	ui.connectBtn = widget.NewButton("连接", ui.toggleConnect)
 	ui.connectBtn.Importance = widget.HighImportance
+	ui.failDetail = widget.NewLabel("")
+	ui.failDetail.Wrapping = fyne.TextWrapWord
+	ui.failDetail.Hide()
+	ui.subNote = widget.NewLabel("")
+	ui.subNote.Wrapping = fyne.TextWrapWord
 	ui.setStatus(tunnel.StatusDisconnected)
 	return ui
 }
@@ -285,6 +293,7 @@ func (ui *clientUI) build() fyne.CanvasObject {
 		),
 		container.NewHBox(ui.handshakeLbl, widget.NewLabel("  |  "), ui.connectedLbl),
 		ui.progress,
+		ui.failDetail,
 		ui.privBanner,
 	)
 
@@ -333,7 +342,9 @@ func (ui *clientUI) build() fyne.CanvasObject {
 		ui.logEntry.SetText("")
 	})
 
-	row1 := container.NewHBox(wizardBtn, clipBtn, pasteBtn, qrBtn, importBtn, subBtn, exportBtn)
+	refreshSub := widget.NewButton("刷新订阅", ui.refreshSubscription)
+	recentLogs := widget.NewButton("最近日志", ui.showRecentLogs)
+	row1 := container.NewHBox(wizardBtn, clipBtn, pasteBtn, qrBtn, importBtn, subBtn, refreshSub, exportBtn, recentLogs)
 	row2 := container.NewHBox(diagBtn, testCfgBtn, testTUNBtn, sudoBtn, routeCmdBtn, copyIPBtn, logsBtn)
 	row3 := container.NewHBox(profilesBtn, saveBtn, loadBtn, onboardBtn, exportLogBtn, clearLog,
 		widget.NewLabel("日志级别"), ui.logFilter)
@@ -358,6 +369,8 @@ func (ui *clientUI) build() fyne.CanvasObject {
 			widget.NewButton("粘贴…", ui.pasteConfDialog),
 			widget.NewButton("导入文件…", ui.importConf),
 			widget.NewButton("订阅链接…", ui.importSubscriptionDialog),
+			widget.NewButton("刷新订阅", ui.refreshSubscription),
+			widget.NewButton("最近日志", ui.showRecentLogs),
 		),
 	)
 
@@ -376,6 +389,7 @@ func (ui *clientUI) build() fyne.CanvasObject {
 	ui.pageHost = container.NewMax(ui.simpleBody)
 	ui.applyPage()
 	ui.refreshCurrentNode()
+	ui.refreshSubscriptionNote()
 
 	return container.NewBorder(
 		container.NewVBox(
@@ -386,6 +400,7 @@ func (ui *clientUI) build() fyne.CanvasObject {
 			),
 			header,
 			ui.modeNote,
+			ui.subNote,
 			ui.currentNode,
 			widget.NewSeparator(),
 		),
@@ -450,6 +465,11 @@ func (ui *clientUI) routeMode() tunnel.RouteMode {
 
 func (ui *clientUI) setStatus(s tunnel.Status) {
 	ui.sessionStatus = s
+	ui.connectFailed = false
+	if ui.failDetail != nil {
+		ui.failDetail.SetText("")
+		ui.failDetail.Hide()
+	}
 	switch s {
 	case tunnel.StatusConnected:
 		ui.statusDot.SetText("●")
@@ -493,6 +513,36 @@ func (ui *clientUI) setStatus(s tunnel.Status) {
 		ui.handshakeLbl.SetText("最近握手: —")
 		ui.connectedLbl.SetText("已连接时长: —")
 		ui.updateTrayMenu(tunnel.StatusDisconnected)
+	}
+	ui.refreshModeNote()
+}
+
+func (ui *clientUI) showConnectFailed(err error, notify bool) {
+	if err == nil {
+		return
+	}
+	ui.setStatus(tunnel.StatusDisconnected)
+	ui.connectFailed = true
+	friendly := errs.Friendly(err)
+	advice := errs.ConnectAdvice(err)
+	detail := friendly
+	if advice != "" && !strings.Contains(friendly, advice) {
+		detail += "\n" + advice
+	}
+	ui.statusLabel.SetText("连接失败")
+	if ui.failDetail != nil {
+		ui.failDetail.SetText(detail)
+		ui.failDetail.Show()
+	}
+	if ui.trayStatus != nil {
+		ui.trayStatus.Label = "状态: 连接失败"
+		ui.refreshTrayMenu()
+	}
+	ui.refreshModeNote()
+	diag.Record(diag.Category("connect", err.Error()), err.Error())
+	ui.appendLog("error", "连接失败: "+err.Error())
+	if notify {
+		dialog.ShowError(fmt.Errorf("%s", detail), ui.win)
 	}
 }
 
@@ -663,9 +713,7 @@ func (ui *clientUI) toggleConnect() {
 
 	n, err := ui.nodeForConnect()
 	if err != nil {
-		diag.Record(diag.Category("connect", err.Error()), err.Error())
-		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
-		ui.appendLog("error", "校验失败: "+err.Error())
+		ui.showConnectFailed(err, true)
 		return
 	}
 	ui.userStop = false
@@ -694,9 +742,7 @@ func (ui *clientUI) beginConnect(n *node.Node, isReconnect bool) {
 		text, genErr = node.Generate(n, modeName)
 	}
 	if genErr != nil {
-		diag.Record(diag.Category("connect", genErr.Error()), genErr.Error())
-		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(genErr)), ui.win)
-		ui.appendLog("error", "生成配置失败: "+genErr.Error())
+		ui.showConnectFailed(genErr, true)
 		return
 	}
 	ui.setStatus(tunnel.StatusConnecting)
@@ -726,13 +772,8 @@ func (ui *clientUI) beginConnect(n *node.Node, isReconnect bool) {
 					ui.setStatus(tunnel.StatusDisconnected)
 					return
 				}
-				ui.setStatus(tunnel.StatusDisconnected)
-				friendly := errs.Friendly(err)
-				diag.Record(diag.Category("connect", err.Error()), err.Error())
-				ui.appendLog("error", "连接失败: "+err.Error())
-				if !isReconnect {
-					dialog.ShowError(fmt.Errorf("%s", friendly), ui.win)
-				} else {
+				ui.showConnectFailed(err, !isReconnect)
+				if isReconnect {
 					ui.appendLog("warn", "自动重连失败。可手动再连接。")
 				}
 				return
@@ -861,6 +902,9 @@ func (ui *clientUI) watchEngine(n *node.Node) {
 				ui.engineSess = nil
 				ui.setStatus(tunnel.StatusDisconnected)
 				ui.appendLog("warn", "sing-box 意外退出。")
+				if ui.settings == nil || !ui.settings.AutoReconnect || ui.userStop {
+					ui.showConnectFailed(fmt.Errorf("sing-box 意外退出"), false)
+				}
 				if ui.settings != nil && ui.settings.AutoReconnect && !ui.userStop {
 					ui.appendLog("info", "将在 3 秒后自动重连…")
 					go func() {
@@ -874,8 +918,8 @@ func (ui *clientUI) watchEngine(n *node.Node) {
 							}
 							next, err := ui.nodeForConnect()
 							if err != nil {
-								diag.Record(diag.Category("reconnect", err.Error()), err.Error())
-								ui.appendLog("error", "自动重连失败: "+err.Error())
+								ui.showConnectFailed(err, false)
+								ui.appendLog("warn", "自动重连失败。可手动再连接。")
 								return
 							}
 							_ = n

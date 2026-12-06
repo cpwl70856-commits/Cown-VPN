@@ -83,3 +83,13 @@ func TestEnsureMigratedProfile(t *testing.T) {
 		t.Fatalf("duplicate migrate: %+v", list2)
 	}
 }
+
+func TestProfileIDByName(t *testing.T) {
+	list := []ProfileMeta{{ID: "a", Name: "香港"}, {ID: "b", Name: "日本"}}
+	if ProfileIDByName(list, "日本") != "b" {
+		t.Fatal(ProfileIDByName(list, "日本"))
+	}
+	if ProfileIDByName(list, "  ") != "" || ProfileIDByName(list, "没有") != "" {
+		t.Fatal("blank or unknown name should not match")
+	}
+}

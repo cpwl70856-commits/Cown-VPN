@@ -36,9 +36,12 @@ func (nopReporter) Submit(Report) {}
 var DefaultReporter Reporter = nopReporter{}
 
 var (
-	secretLine  = regexp.MustCompile(`(?i)(PrivateKey|PresharedKey)\s*=\s*\S+|"(private_key|pre_shared_key|password)"\s*:\s*"[^"]*"`)
-	uriSecret   = regexp.MustCompile(`(?i)((?:wireguard|wg)://)[^@\s]+@`)
-	querySecret = regexp.MustCompile(`(?i)(password|private_key|pre_shared_key)=[^&\s]+`)
+	secretLine  = regexp.MustCompile(`(?i)(PrivateKey|PresharedKey)\s*=\s*\S+|"(private_key|pre_shared_key|password|uuid|id)"\s*:\s*"[^"]*"`)
+	uriSecret   = regexp.MustCompile(`(?i)((?:wireguard|wg|vless|trojan|ss|hysteria2|hy2|socks5?)://)[^@\s]+@`)
+	vmessSecret = regexp.MustCompile(`(?i)(vmess://)[A-Za-z0-9+/=_-]+`)
+	ssBlob      = regexp.MustCompile(`(?i)(ss://)[A-Za-z0-9+/=]{8,}`)
+	urlUser     = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`)
+	querySecret = regexp.MustCompile(`(?i)(password|private_key|pre_shared_key|token|uuid)=[^&\s]+`)
 )
 
 // Redact removes private key material from a message that might be logged.
@@ -48,6 +51,9 @@ func Redact(message string) string {
 	}
 	out := secretLine.ReplaceAllString(message, "$1 = [已隐藏]")
 	out = uriSecret.ReplaceAllString(out, "${1}[已隐藏]@")
+	out = vmessSecret.ReplaceAllString(out, "${1}[已隐藏]")
+	out = ssBlob.ReplaceAllString(out, "${1}[已隐藏]")
+	out = urlUser.ReplaceAllString(out, "${1}[已隐藏]@")
 	out = querySecret.ReplaceAllString(out, "$1=[已隐藏]")
 	if strings.Contains(out, "[Interface]") || strings.Contains(out, "[interface]") || strings.Contains(out, "\"outbounds\"") {
 		return "配置内容已隐藏（报告里不包含完整配置或私钥）"
@@ -84,8 +90,31 @@ func looksLikeParse(msg string) bool {
 	return false
 }
 
+// EventFor names a feedback.log row so later tooling can filter it.
+// Record stores this beside the category. It does not upload anything.
+func EventFor(category, message string) string {
+	switch Category(category, message) {
+	case "missing-binary":
+		return "missing_binary"
+	case "missing-aar":
+		return "missing_aar"
+	case "parse":
+		return "parse_failed"
+	case "connect", "reconnect":
+		return "connect_failed"
+	}
+	if strings.Contains(message, "下载") && (strings.Contains(message, "失败") || strings.Contains(message, "404") || strings.Contains(message, "网络")) {
+		return "download_failed"
+	}
+	if strings.TrimSpace(category) == "" {
+		return "app"
+	}
+	return strings.TrimSpace(category)
+}
+
 // Record appends a redacted line to ~/.config/mywgclient/feedback.log and
 // then calls DefaultReporter. Safe to call with a config error string.
+// The line is time, category, event, message. Nothing here is uploaded.
 func Record(category, message string) {
 	report := Report{
 		Category: strings.TrimSpace(category),
@@ -99,6 +128,51 @@ func Record(category, message string) {
 	if DefaultReporter != nil {
 		DefaultReporter.Submit(report)
 	}
+}
+
+// ReadRecent returns the last limit feedback.log lines.
+// Lines are redacted again. The text states that the log stays on this machine.
+func ReadRecent(limit int) (string, error) {
+	if limit <= 0 {
+		limit = 40
+	}
+	dir, err := config.ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "feedback.log")
+	data, err := os.ReadFile(path)
+	header := "最近日志只保存在本机，已去掉私钥和密码，不会上传。\n以后若要接入上报，在启动时替换 diag.DefaultReporter。不要把原始配置附在报告里。\n\n"
+	if err != nil {
+		if os.IsNotExist(err) {
+			return header + "还没有本地日志。", nil
+		}
+		return "", err
+	}
+	text := strings.TrimRight(string(data), "\n")
+	if text == "" {
+		return header + "还没有本地日志。", nil
+	}
+	lines := strings.Split(text, "\n")
+	if len(lines) > limit {
+		lines = lines[len(lines)-limit:]
+	}
+	var b strings.Builder
+	b.WriteString(header)
+	for _, line := range lines {
+		b.WriteString(presentLine(line))
+		b.WriteByte('\n')
+	}
+	return b.String(), nil
+}
+
+func presentLine(line string) string {
+	parts := strings.Split(line, "\t")
+	if len(parts) >= 3 {
+		parts[len(parts)-1] = Redact(parts[len(parts)-1])
+		return strings.Join(parts, "\t")
+	}
+	return Redact(line)
 }
 
 func appendFeedback(report Report) {
@@ -116,7 +190,8 @@ func appendFeedback(report Report) {
 		return
 	}
 	defer f.Close()
-	line := report.At.Format(time.RFC3339) + "\t" + report.Category + "\t" + strings.ReplaceAll(report.Message, "\n", " ") + "\n"
+	event := EventFor(report.Category, report.Message)
+	line := report.At.Format(time.RFC3339) + "\t" + report.Category + "\t" + event + "\t" + strings.ReplaceAll(report.Message, "\n", " ") + "\n"
 	_, _ = f.WriteString(line)
 }
 

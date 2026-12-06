@@ -9,7 +9,7 @@ AAR="$ROOT/android/app/libs/libbox.aar"
 TMP="$(mktemp -d)"
 
 cleanup() {
-  rm -f "$AAR"
+  rm -f "$AAR" "$ROOT/android/app/libs/libbox.aar.partial"
   rm -rf "$TMP"
   if [ -n "${WORK:-}" ] && [ -d "${WORK:-}" ]; then
     rm -rf "$WORK"
@@ -83,6 +83,131 @@ if [ "$got" != "none" ]; then
   fail "没有 libbox.aar 时应返回 none，得到 [${got}]"
 fi
 printf '%s\n' 'selector ok'
+
+expect_newer() {
+  req=$1
+  want=$2
+  got="$(newer_prebuilt "$TMP/releases.json" "$req")"
+  if [ "$got" != "$want" ]; then
+    fail "更新提示 ${req}：得到 [${got}]，期望 [${want}]"
+  fi
+}
+expect_newer "1.14.6" "patch	1.14.7"
+expect_newer "1.14.7" "none"
+expect_newer "1.13.0" "minor	1.14.7"
+expect_newer "not-a-version" "none"
+printf '%s\n' 'newer hint ok'
+
+cat > "$TMP/fake-curl" <<'SH'
+#!/bin/sh
+mode=get
+dest=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then
+    dest=$arg
+    prev=""
+    continue
+  fi
+  if [ "$prev" = "--connect-timeout" ] || [ "$prev" = "--max-time" ] || [ "$prev" = "-H" ] || [ "$prev" = "-w" ] || [ "$prev" = "-C" ]; then
+    prev=""
+    continue
+  fi
+  case "$arg" in
+    -I|-sI) mode=head ;;
+    -o) prev=-o ;;
+    --connect-timeout|--max-time|-H|-w|-C) prev=$arg ;;
+  esac
+done
+state="${COWN_FAKE_STATE:?}"
+if [ "$mode" = "head" ]; then
+  if [ "${COWN_FAKE_MODE:-}" = "404" ]; then
+    printf 'HTTP/1.1 404\r\n\r\n' > "${dest:-/dev/stdout}"
+  else
+    printf 'HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n' > "${dest:-/dev/stdout}"
+  fi
+  exit 0
+fi
+n=0
+if [ -f "$state" ]; then
+  n=$(cat "$state")
+fi
+n=$((n + 1))
+printf '%s\n' "$n" > "$state"
+if [ "${COWN_FAKE_MODE:-}" = "404" ]; then
+  printf '404'
+  exit 0
+fi
+if [ "$n" -eq 1 ]; then
+  dd if=/dev/zero bs=400 count=1 of="$dest" 2>/dev/null
+  printf '000'
+  exit 28
+fi
+dd if=/dev/zero bs=600 count=1 >> "$dest" 2>/dev/null
+printf '206'
+exit 0
+SH
+chmod +x "$TMP/fake-curl"
+
+WORK="$TMP/work"
+mkdir -p "$WORK"
+: > "$TMP/attempts"
+set +e
+retry_out="$(
+  COWN_CURL="$TMP/fake-curl" \
+  COWN_FAKE_STATE="$TMP/attempts" \
+  COWN_FAKE_MODE="" \
+  COWN_LIBBOX_RETRIES=3 \
+  COWN_LIBBOX_RETRY_DELAY=0 \
+  COWN_LIBBOX_PROGRESS_INTERVAL=0 \
+  COWN_LIBBOX_NO_FEEDBACK=1 \
+  download_file "https://example.test/libbox.aar" "$TMP/part.bin" "libbox.aar" 2>&1
+)"
+retry_status=$?
+set -e
+if [ "$retry_status" -ne 0 ]; then
+  fail "模拟断线后应重试成功：$retry_out"
+fi
+need "$retry_out" "下载进度"
+need "$retry_out" "断点续传"
+need "$retry_out" "自动重试"
+need "$retry_out" "40%"
+if [ "$(wc -c < "$TMP/part.bin" | tr -d ' ')" != "1000" ]; then
+  fail "断点续传后的大小不对"
+fi
+if [ "$(cat "$TMP/attempts")" != "2" ]; then
+  fail "应下载两次，实际 $(cat "$TMP/attempts")"
+fi
+printf '%s\n' 'retry progress ok'
+
+: > "$TMP/attempts404"
+set +e
+miss_out="$(
+  XDG_CONFIG_HOME="$TMP/config" \
+  COWN_CURL="$TMP/fake-curl" \
+  COWN_FAKE_STATE="$TMP/attempts404" \
+  COWN_FAKE_MODE=404 \
+  COWN_LIBBOX_RETRIES=3 \
+  COWN_LIBBOX_RETRY_DELAY=0 \
+  COWN_LIBBOX_PROGRESS_INTERVAL=0 \
+  download_file "https://example.test/missing.aar" "$TMP/missing.bin" "libbox.aar" 2>&1
+)"
+miss_status=$?
+set -e
+if [ "$miss_status" -eq 0 ]; then
+  fail "HTTP 404 不应成功"
+fi
+need "$miss_out" "HTTP 404"
+forbid "$miss_out" "正在自动重试"
+if [ "$(cat "$TMP/attempts404")" != "1" ]; then
+  fail "404 不应重试，实际 $(cat "$TMP/attempts404")"
+fi
+if [ -f "$TMP/missing.bin" ]; then
+  fail "404 不应留下半截文件"
+fi
+need "$(cat "$TMP/config/mywgclient/feedback.log")" "download_failed"
+need "$(cat "$TMP/config/mywgclient/feedback.log")" "HTTP 404"
+printf '%s\n' 'retry 404 ok'
 
 python3 - "$TMP" <<'PY'
 import io

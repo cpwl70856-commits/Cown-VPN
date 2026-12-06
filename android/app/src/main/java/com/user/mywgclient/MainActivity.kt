@@ -89,11 +89,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         TunnelState.status.observe(this) { status ->
-            binding.status.text = when (status) {
-                "connected" -> getString(R.string.status_connected)
-                "connecting" -> getString(R.string.status_connecting)
-                else -> getString(R.string.status_disconnected)
-            }
+            binding.status.text = connectionStatusText(status)
             binding.connect.text = if (status == "connected" || status == "connecting") {
                 getString(R.string.action_disconnect)
             } else {
@@ -135,10 +131,13 @@ class MainActivity : AppCompatActivity() {
         }
         binding.scanQr.setOnClickListener { startScan() }
         binding.subscribe.setOnClickListener { askSubscription() }
+        binding.refreshSub.setOnClickListener { refreshSubscription() }
+        binding.recentLogs.setOnClickListener { showRecentLogs() }
         binding.validateConf.setOnClickListener { validateSelected(announce = true) }
         binding.connect.setOnClickListener { onConnectClicked() }
         render()
         if (!SingBoxRuntime.available) {
+            TunnelState.status.value = "failed"
             showError("missing-aar", LibboxSetup.missingMessage())
         }
     }
@@ -170,8 +169,12 @@ class MainActivity : AppCompatActivity() {
         binding.routeMode.text = getString(if (UiMode.route(this) == "global") R.string.route_global else R.string.route_split)
         val picked = if (simple) book.simplePick() else book.selectedOrDefault()
         if (picked != null && simple) {
-            hint += "\n" + picked.name + " · " + picked.protocol + " · " + picked.endpoint.ifBlank { "—" }
+            val fastest = (picked.latencyMs ?: 0) > 0
+            hint += "\n将连接：" + picked.name + " · " + picked.protocol + " · " +
+                picked.endpoint.ifBlank { "—" } + "（" + nodeLatencyMark(picked.latencyMs, fastest) + "）"
         }
+        hint += "\n" + subscriptionLine(book)
+        if (!simple) hint += "\n" + getString(R.string.node_order_hint)
         binding.modeHint.text = hint
         binding.advancedTools.visibility = if (simple) android.view.View.GONE else android.view.View.VISIBLE
         binding.logView.visibility = if (simple) android.view.View.GONE else android.view.View.VISIBLE
@@ -187,11 +190,8 @@ class MainActivity : AppCompatActivity() {
                 if (node.id == book.selectedId) add("当前")
                 if (node.id == book.defaultId) add("默认")
             }
-            val latency = when (node.latencyMs) {
-                null -> getString(R.string.latency_unknown)
-                -1 -> getString(R.string.latency_no_reply)
-                else -> "${node.latencyMs} ms"
-            }
+            val fastestId = book.nodes.filter { (it.latencyMs ?: 0) > 0 }.minByOrNull { it.latencyMs ?: Int.MAX_VALUE }?.id
+            val latency = nodeLatencyMark(node.latencyMs, node.id == fastestId)
             val prefix = if (badges.isEmpty()) "" else badges.joinToString(" · ") + " · "
             row.meta.text = getString(R.string.node_meta, prefix, latency)
             row.card.strokeWidth = if (node.id == book.selectedId) stroke else 0
@@ -412,7 +412,10 @@ class MainActivity : AppCompatActivity() {
                     when (parsed) {
                         is SubscriptionResult.Err -> showError("subscription", parsed.message)
                         is SubscriptionResult.Ok -> {
-                            val book = NodeStore.load(this).added(parsed.nodes, System.currentTimeMillis())
+                            val now = System.currentTimeMillis()
+                            val book = NodeStore.load(this)
+                                .added(parsed.nodes, now)
+                                .withSubscription(text.trim(), now)
                             NodeStore.save(this, book)
                             val extra = if (parsed.skipped > 0) getString(R.string.import_skipped, parsed.skipped) else ""
                             show(getString(R.string.imported_nodes, parsed.nodes.size, getString(R.string.action_subscribe)) + extra)
@@ -422,6 +425,62 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun subscriptionLine(book: NodeBook): String {
+        return if (book.subscriptionUpdatedAt > 0L) {
+            getString(R.string.sub_updated, formatLocalTime(book.subscriptionUpdatedAt))
+        } else if (book.subscriptionUrl.isNotBlank()) {
+            getString(R.string.sub_saved_not_updated)
+        } else {
+            getString(R.string.sub_never)
+        }
+    }
+
+    private fun refreshSubscription() {
+        val book = NodeStore.load(this)
+        if (book.subscriptionUrl.isBlank()) {
+            showError("subscription", getString(R.string.sub_refresh_need_url))
+            return
+        }
+        show(getString(R.string.subscribe_loading))
+        val url = book.subscriptionUrl
+        io.execute {
+            val parsed = fetchSubscription(url)
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                when (parsed) {
+                    is SubscriptionResult.Err -> showError("subscription", parsed.message)
+                    is SubscriptionResult.Ok -> {
+                        val now = System.currentTimeMillis()
+                        val next = NodeStore.load(this).refreshed(parsed.nodes, now).withSubscription(url, now)
+                        NodeStore.save(this, next)
+                        val extra = if (parsed.skipped > 0) getString(R.string.import_skipped, parsed.skipped) else ""
+                        show(getString(R.string.sub_refreshed, parsed.nodes.size) + extra)
+                        render()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showRecentLogs() {
+        val text = Feedback.readRecent(this, 40)
+        val density = resources.displayMetrics.density
+        val pad = (16 * density).toInt()
+        val view = android.widget.TextView(this).apply {
+            this.text = text
+            setTextIsSelectable(true)
+            setPadding(pad, pad, pad, pad)
+        }
+        val scroll = android.widget.ScrollView(this).apply {
+            addView(view)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.recent_logs_title)
+            .setView(scroll)
+            .setPositiveButton(R.string.action_ok, null)
+            .show()
     }
 
     private fun askRename(node: WgNode) {
@@ -532,8 +591,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showError(category: String, message: String) {
-        Feedback.record(this, category, message)
-        show(message)
+        val shown = if (category == "connect" || category == "missing-aar" || category == "reconnect") {
+            explainFailure(message)
+        } else {
+            message
+        }
+        Feedback.record(this, category, shown)
+        if (category == "connect" || category == "missing-aar" || category == "reconnect") {
+            TunnelState.status.value = "failed"
+        }
+        show(shown)
     }
 
     private fun show(message: String) {

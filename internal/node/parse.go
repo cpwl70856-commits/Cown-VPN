@@ -25,7 +25,7 @@ import (
 func Parse(raw string) (*Subscription, error) {
 	text, err := normalize(raw)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", adviseParse(err.Error()))
 	}
 	switch {
 	case isClash(text):
@@ -48,10 +48,26 @@ func withFormat(format string, err error) error {
 		return nil
 	}
 	msg := err.Error()
-	if strings.Contains(msg, "已尝试解析") {
-		return err
+	if !strings.Contains(msg, "已尝试解析") {
+		msg = fmt.Sprintf("已尝试解析 %s：%s", format, msg)
 	}
-	return fmt.Errorf("已尝试解析 %s：%s", format, msg)
+	return fmt.Errorf("%s", adviseParse(msg))
+}
+
+// adviseParse adds a short next step. It keeps the format name and the missing field.
+func adviseParse(msg string) string {
+	switch {
+	case strings.Contains(msg, "请补上标出的字段"), strings.Contains(msg, "请改用 vmess"):
+		return msg
+	case strings.Contains(msg, "缺少字段"):
+		return msg + "。请补上标出的字段后重新导入；如果来自订阅，也可以刷新订阅后再试。"
+	case strings.Contains(msg, "不支持"):
+		return msg + "。请改用 vmess、vless、trojan、ss、hysteria2、socks 或 wireguard，或从订阅里去掉这一条。"
+	case strings.Contains(msg, "订阅内容为空"):
+		return msg + "。请确认链接返回的是配置正文，而不是空白页。"
+	default:
+		return msg
+	}
 }
 
 func normalize(raw string) (string, error) {

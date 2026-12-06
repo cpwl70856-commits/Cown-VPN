@@ -39,21 +39,44 @@ func (ui *clientUI) onUIMode(label string) {
 	ui.refreshModeNote()
 	ui.refreshCurrentNode()
 	if want == "simple" {
-		ui.appendLog("info", "已切换到简单模式。连接时会自动选择节点。")
+		ui.appendLog("info", "已切换到简单模式。未连接时，点「连接」会自动选择节点。正在连接或已连接时，这次切换在下次连接才生效。")
 	} else {
-		ui.appendLog("info", "已切换到高级模式。可以手动选择节点、编辑配置、查看日志和路由。")
+		ui.appendLog("info", "已切换到高级模式。可以手动选择节点、编辑配置、查看日志和路由。正在连接或已连接时，这次切换在下次连接才生效。")
 	}
+	ui.refreshModeNote()
 }
 
 func (ui *clientUI) refreshModeNote() {
 	if ui.modeNote == nil {
 		return
 	}
+	state := "未连接"
+	switch ui.sessionStatus {
+	case tunnel.StatusConnected:
+		state = "已连接"
+	case tunnel.StatusConnecting:
+		state = "正在连接"
+	case tunnel.StatusTesting:
+		state = "正在测试配置"
+	default:
+		if ui.connectFailed {
+			state = "连接失败"
+		}
+	}
 	if ui.simpleMode() {
-		ui.modeNote.SetText("当前：简单模式。一键连接会自动选择节点（有延迟用最快的，否则用默认节点）。")
+		ui.modeNote.SetText("当前：简单模式（" + state + "）。一键连接会自动选择节点（有延迟用最快的，否则用默认节点）。切换模式不会打断这次连接，下次连接才按新模式选择。")
 		return
 	}
-	ui.modeNote.SetText("当前：高级模式。请手动选择节点。可以编辑配置、查看日志和路由规则。")
+	ui.modeNote.SetText("当前：高级模式（" + state + "）。请手动选择节点。可以编辑配置、查看日志和路由规则。切换模式不会打断这次连接，下次连接才按新模式选择。")
+}
+
+func (ui *clientUI) showRecentLogs() {
+	text, err := diag.ReadRecent(40)
+	if err != nil {
+		dialog.ShowError(fmt.Errorf("无法读取最近日志：%s", errs.Friendly(err)), ui.win)
+		return
+	}
+	ui.showTextDialog("最近日志", text)
 }
 
 func (ui *clientUI) noteMissingEngine() {

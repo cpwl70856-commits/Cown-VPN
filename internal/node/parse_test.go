@@ -55,7 +55,7 @@ func TestParseNamesFormatAndField(t *testing.T) {
 		in    string
 		parts []string
 	}{
-		{"proxies:\n  - name: 甲\n    type: vmess\n    server: 1.2.3.4\n    port: 443\n", []string{"已尝试解析 Clash YAML", "缺少字段：uuid", "协议 vmess"}},
+		{"proxies:\n  - name: 甲\n    type: vmess\n    server: 1.2.3.4\n    port: 443\n", []string{"已尝试解析 Clash YAML", "缺少字段：uuid", "协议 vmess", "请补上标出的字段", "刷新订阅"}},
 		{"ssr://example", []string{"已尝试解析 ssr://", "不支持的协议：ssr"}},
 		{`{"outbounds":[{"type":"wireguard","tag":"wg"}]}`, []string{"已尝试解析 sing-box JSON", "缺少字段：peers"}},
 		{"ss://not-base64", []string{"已尝试解析 ss://", "ss://"}},

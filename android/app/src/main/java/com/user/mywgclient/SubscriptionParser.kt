@@ -32,13 +32,13 @@ internal sealed class SubscriptionResult {
  */
 internal fun parseSubscription(raw: String): SubscriptionResult {
     var text = raw.trim().removePrefix("\uFEFF").trim()
-    if (text.isEmpty()) return SubscriptionResult.Err("订阅内容为空")
+    if (text.isEmpty()) return SubscriptionResult.Err(adviseParse("订阅内容为空"))
     if (text.length > MAX_SUBSCRIPTION_CHARS) return SubscriptionResult.Err("订阅内容过大（超过 1MB）")
     if (htmlLike(text)) return SubscriptionResult.Err("订阅返回了网页而不是配置。请检查链接是否正确，或该地址是否需要登录。")
     unwrapOuterBase64(text)?.let { decoded ->
         if (decoded.length > MAX_SUBSCRIPTION_CHARS) return SubscriptionResult.Err("订阅内容过大（超过 1MB）")
         text = decoded.trim()
-        if (text.isEmpty()) return SubscriptionResult.Err("订阅内容为空")
+        if (text.isEmpty()) return SubscriptionResult.Err(adviseParse("订阅内容为空"))
         if (htmlLike(text)) return SubscriptionResult.Err("订阅返回了网页而不是配置。请检查链接是否正确，或该地址是否需要登录。")
     }
     text = stripWrappedConfPrefix(text)
@@ -54,8 +54,16 @@ private fun withFormat(format: String, message: String): String {
     return "已尝试解析 $format：$message"
 }
 
+internal fun adviseParse(message: String): String = when {
+    message.contains("请补上标出的字段") || message.contains("请改用 vmess") -> message
+    message.contains("缺少字段") -> message + "。请补上标出的字段后重新导入；如果来自订阅，也可以刷新订阅后再试。"
+    message.contains("不支持") -> message + "。请改用 vmess、vless、trojan、ss、hysteria2、socks 或 wireguard，或从订阅里去掉这一条。"
+    message.contains("订阅内容为空") -> message + "。请确认链接返回的是配置正文，而不是空白页。"
+    else -> message
+}
+
 private fun tagFormat(format: String, result: SubscriptionResult): SubscriptionResult = when (result) {
-    is SubscriptionResult.Err -> SubscriptionResult.Err(withFormat(format, result.message))
+    is SubscriptionResult.Err -> SubscriptionResult.Err(adviseParse(withFormat(format, result.message)))
     is SubscriptionResult.Ok -> result.copy(
         skipReason = if (result.skipReason.isBlank()) "" else withFormat(format, result.skipReason),
     )

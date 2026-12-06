@@ -62,6 +62,27 @@ public struct NodeBook: Codable, Equatable {
         )
     }
 
+    /// Updates nodes that share a name and appends the rest. Local-only nodes stay.
+    public func refreshed(_ incoming: [ParsedNode], now: Double = Date().timeIntervalSince1970, newId: (Int) -> String = { _ in UUID().uuidString }) -> NodeBook {
+        if incoming.isEmpty { return self }
+        var used = Set<String>()
+        let replaced: [WgNode] = nodes.map { old in
+            guard let inc = incoming.first(where: { !$0.name.isEmpty && $0.name == old.name && !used.contains($0.name) }) else {
+                return old
+            }
+            used.insert(inc.name)
+            return WgNode(id: old.id, name: inc.name, configText: inc.configText, endpoint: inc.endpoint, updatedAt: now, latencyMs: old.latencyMs)
+        }
+        let extras = incoming.filter { $0.name.isEmpty || !used.contains($0.name) }
+        let base = NodeBook(selectedId: selectedId, defaultId: defaultId, autoReconnect: autoReconnect, nodes: replaced)
+        if extras.isEmpty { return base }
+        let grown = base.added(extras, now: now, newId: newId)
+        if !selectedId.isEmpty, grown.nodes.contains(where: { $0.id == selectedId }) {
+            return NodeBook(selectedId: selectedId, defaultId: grown.defaultId, autoReconnect: grown.autoReconnect, nodes: grown.nodes)
+        }
+        return grown
+    }
+
     public func renamed(_ id: String, name: String) -> NodeBook {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if clean.isEmpty { return self }

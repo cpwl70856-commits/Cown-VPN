@@ -81,6 +81,41 @@ func TestRecordWritesRedactedLog(t *testing.T) {
 	if !strings.Contains(string(data), "import") {
 		t.Fatal(string(data))
 	}
+	if !strings.Contains(string(data), "\timport\t") {
+		t.Fatal(string(data))
+	}
+	recent, err := ReadRecent(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(recent, key) || !strings.Contains(recent, "不会上传") || !strings.Contains(recent, "import") {
+		t.Fatal(recent)
+	}
+}
+
+func TestEventAndShareRedaction(t *testing.T) {
+	const id = "11111111-2222-3333-4444-555555555555"
+	hidden := Redact("vless://" + id + "@1.2.3.4:443?token=abc")
+	if strings.Contains(hidden, id) || strings.Contains(hidden, "token=abc") {
+		t.Fatal(hidden)
+	}
+	vmess := Redact("vmess://eyJ2IjoiMiIsInBzIjoiaGsiLCJpZCI6InV1aWQifQ==")
+	if strings.Contains(vmess, "eyJ2") {
+		t.Fatal(vmess)
+	}
+	if EventFor("connect", "未找到 sing-box") != "missing_binary" {
+		t.Fatal(EventFor("connect", "未找到 sing-box"))
+	}
+	if EventFor("import", "已尝试解析 Clash YAML：缺少字段：uuid") != "parse_failed" {
+		t.Fatal(EventFor("import", "已尝试解析 Clash YAML：缺少字段：uuid"))
+	}
+	if EventFor("subscription", "订阅下载失败：网络") != "download_failed" {
+		t.Fatal(EventFor("subscription", "订阅下载失败：网络"))
+	}
+	field := Redact("节点缺少字段：private_key")
+	if !strings.Contains(field, "private_key") || strings.Contains(field, "已隐藏") {
+		t.Fatal(field)
+	}
 }
 
 type captureReporter struct {

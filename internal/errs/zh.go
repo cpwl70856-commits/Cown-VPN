@@ -94,6 +94,31 @@ func Friendly(err error) string {
 	}
 }
 
+// ConnectAdvice is a short next step shown under 「连接失败」.
+// It does not repeat a full configuration or a private key.
+func ConnectAdvice(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(msg, "未找到 sing-box"), strings.Contains(msg, "fetch-sing-box"), strings.Contains(msg, "COWN_SINGBOX"):
+		return "建议：这是缺少程序，不是节点坏了。在仓库根目录运行 ./scripts/fetch-sing-box.sh，或设置 COWN_SINGBOX 后重新打开客户端。"
+	case strings.Contains(msg, "未找到 libbox"), strings.Contains(msg, "fetch_libbox"), strings.Contains(msg, "fetchLibbox"):
+		return "建议：在仓库根目录运行 ./android/scripts/fetch_libbox.sh。脚本会显示下载进度，失败会重试。只有下载失败才需要完整编译环境，生成后要重新编译安装。"
+	case strings.Contains(msg, "缺少字段"), strings.Contains(msg, "配置无效"), strings.Contains(msg, "sing-box 配置"):
+		return "建议：这是配置问题。请检查节点是否缺少服务器、端口或密钥，可在高级模式里编辑，或重新导入、刷新订阅。"
+	case strings.Contains(lower, "operation not permitted"), strings.Contains(lower, "permission denied"),
+		strings.Contains(msg, "权限"), strings.Contains(lower, "tun"):
+		return "建议：请用管理员或 sudo 重新启动客户端，然后再点连接。"
+	case strings.Contains(msg, "Endpoint"), strings.Contains(lower, "no such host"), strings.Contains(msg, "无法解析"):
+		return "建议：这像是节点地址问题。请核对服务器和端口，或换一个节点后再连接。"
+	default:
+		return "建议：检查节点和本机网络。可打开「最近日志」查看本机记录（已去掉私钥，不会上传）。"
+	}
+}
+
 // Wrap annotates err; if err is nil returns nil.
 func Wrap(err error) error {
 	if err == nil {

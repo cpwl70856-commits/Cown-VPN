@@ -86,7 +86,11 @@ func (ui *clientUI) updateTrayMenu(st tunnel.Status) {
 		case tunnel.StatusTesting:
 			ui.trayStatus.Label = "状态: 测试配置中…"
 		default:
-			ui.trayStatus.Label = "状态: 未连接"
+			if ui.connectFailed {
+				ui.trayStatus.Label = "状态: 连接失败"
+			} else {
+				ui.trayStatus.Label = "状态: 未连接"
+			}
 		}
 	}
 	// Re-apply menu so Disabled flags refresh on all platforms.

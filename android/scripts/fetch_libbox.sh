@@ -108,6 +108,278 @@ else:
 PY
 }
 
+# Newer prebuilt in the same major version. Does not cross major versions.
+# patch<TAB>tag  — a newer patch in the same major.minor
+# minor<TAB>tag  — a newer minor in the same major (hint only; not auto-downloaded)
+# none
+newer_prebuilt() {
+  json=$1
+  req=$2
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' "none"
+    return 0
+  fi
+  python3 - "$json" "$req" <<'PY'
+import json
+import sys
+
+path, requested = sys.argv[1], sys.argv[2]
+
+def parse(value):
+    text = value[1:] if value.startswith("v") else value
+    parts = text.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        return tuple(int(part) for part in parts)
+    except ValueError:
+        return None
+
+req = parse(requested)
+if req is None:
+    print("none")
+    raise SystemExit(0)
+
+with open(path, encoding="utf-8") as handle:
+    releases = json.load(handle)
+
+candidates = []
+for release in releases:
+    tag = release.get("tag_name") or ""
+    version = parse(tag)
+    if version is None or version[0] != req[0] or version <= req:
+        continue
+    for asset in release.get("assets") or []:
+        if asset.get("name") == "libbox.aar" and asset.get("browser_download_url"):
+            candidates.append((version, tag))
+            break
+
+if not candidates:
+    print("none")
+    raise SystemExit(0)
+
+same_minor = [item for item in candidates if item[0][1] == req[1]]
+pool = same_minor or candidates
+pool.sort()
+version, tag = pool[-1]
+kind = "patch" if same_minor else "minor"
+print("%s\t%s" % (kind, tag))
+PY
+}
+
+announce_newer_prebuilt() {
+  index=$1
+  chosen=$2
+  hint="$(newer_prebuilt "$index" "$VERSION" 2>/dev/null || true)"
+  kind="$(printf '%s\n' "$hint" | awk -F '\t' 'NR==1 {print $1}')"
+  tag_h="$(printf '%s\n' "$hint" | awk -F '\t' 'NR==1 {print $2}')"
+  if [ -z "$tag_h" ] || [ "$kind" = "none" ] || [ "$tag_h" = "$chosen" ]; then
+    return 0
+  fi
+  if [ "$kind" = "patch" ]; then
+    say "提示：同一主次版本有更新的补丁 ${tag_h}（带 libbox.aar）。当前选择是 ${chosen}，不会自动更换。"
+    say "若要改用，请设置 SING_BOX_VERSION=${tag_h} 后重新运行。不会跨主版本。"
+  else
+    say "提示：同一主版本有更新的预编译包 ${tag_h}。不会自动跨次版本下载。"
+    say "若要改用，请显式设置 SING_BOX_VERSION=${tag_h}。不会跨主版本。"
+  fi
+}
+
+record_local_event() {
+  category=$1
+  event=$2
+  message=$3
+  if [ "${COWN_LIBBOX_NO_FEEDBACK:-}" = "1" ]; then
+    return 0
+  fi
+  safe=$(printf '%s' "$message" | sed -E 's#://[^[:space:]/@]+:[^[:space:]/@]+@#://[已隐藏]@#g; s#(PrivateKey|PresharedKey|password)[[:space:]]*[:=][[:space:]]*[^[:space:]]+#\1 = [已隐藏]#Ig')
+  config_root="${XDG_CONFIG_HOME:-$HOME/.config}"
+  dir="$config_root/mywgclient"
+  mkdir -p "$dir" 2>/dev/null || return 0
+  stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date +%Y-%m-%dT%H:%M:%SZ)"
+  one_line=$(printf '%s' "$safe" | tr '\n' ' ')
+  printf '%s\t%s\t%s\t%s\n' "$stamp" "$category" "$event" "$one_line" >> "$dir/feedback.log" 2>/dev/null || true
+}
+
+human_bytes() {
+  n=$1
+  case "$n" in
+    ''|*[!0-9]*) n=0 ;;
+  esac
+  if [ "$n" -ge 1048576 ]; then
+    printf '%s.%s MiB' "$((n / 1048576))" "$(((n % 1048576) * 10 / 1048576))"
+    return 0
+  fi
+  if [ "$n" -ge 1024 ]; then
+    printf '%s KiB' "$((n / 1024))"
+    return 0
+  fi
+  printf '%s 字节' "$n"
+}
+
+emit_progress() {
+  now=$1
+  total=${2:-}
+  case "$now" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  if [ "$now" -le 0 ]; then
+    return 0
+  fi
+  mark="b$((now / 1048576))"
+  label="下载进度：已下载 $(human_bytes "$now")"
+  case "$total" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ "$total" -gt 0 ]; then
+        pct=$((now * 100 / total))
+        if [ "$pct" -gt 100 ]; then
+          pct=100
+        fi
+        mark="p$pct"
+        label="下载进度：${pct}%（${now} / ${total} 字节）"
+      fi
+      ;;
+  esac
+  if [ "$mark" = "${LAST_PROGRESS_MARK:-}" ] && [ "${FORCE_PROGRESS:-}" != "1" ]; then
+    return 0
+  fi
+  LAST_PROGRESS_MARK=$mark
+  say "$label"
+}
+
+# Download url to dest. Prints progress, retries transient failures, and
+# resumes when dest already has bytes. Sets DOWNLOAD_HTTP and DOWNLOAD_OK.
+download_file() {
+  url=$1
+  dest=$2
+  label=$3
+  max_tries="${COWN_LIBBOX_RETRIES:-3}"
+  delay="${COWN_LIBBOX_RETRY_DELAY:-2}"
+  interval="${COWN_LIBBOX_PROGRESS_INTERVAL:-2}"
+  curl_bin="${COWN_CURL:-curl}"
+  case "$max_tries" in
+    ''|*[!0-9]*) max_tries=3 ;;
+  esac
+  if [ "$max_tries" -lt 1 ]; then
+    max_tries=1
+  fi
+  if ! command -v "$curl_bin" >/dev/null 2>&1 && [ ! -x "$curl_bin" ]; then
+    say "原因：找不到 curl，无法下载。" >&2
+    record_local_event "download" "download_failed" "找不到 curl"
+    return 1
+  fi
+  ensure_work
+  DOWNLOAD_HTTP=""
+  DOWNLOAD_OK=0
+  LAST_PROGRESS_MARK=""
+  total=""
+  if [ "${COWN_LIBBOX_SKIP_HEAD:-}" != "1" ]; then
+    headers="$WORK/download-headers"
+    if "$curl_bin" -sI -L --connect-timeout 15 --max-time 30 \
+      -H "User-Agent: cown-vpn-fetch-libbox" \
+      -o "$headers" \
+      "$url" 2>/dev/null; then
+      total="$(awk 'BEGIN{v=""} tolower($1)=="content-length:" {gsub(/\r/,""); v=$2} END{print v}' "$headers" 2>/dev/null || true)"
+      case "$total" in
+        ''|*[!0-9]*) total="" ;;
+      esac
+    fi
+  fi
+  if [ -n "$total" ]; then
+    say "文件大小约 $(human_bytes "$total")。下载会显示进度；失败自动重试（最多 ${max_tries} 次），并尽可能断点续传。"
+  else
+    say "下载会显示已下载大小；失败自动重试（最多 ${max_tries} 次），并尽可能断点续传。"
+  fi
+  try=1
+  while [ "$try" -le "$max_tries" ]; do
+    if [ "$try" -gt 1 ]; then
+      say "下载失败，正在自动重试（第 ${try}/${max_tries} 次）：${label}"
+      if [ "$delay" != "0" ]; then
+        sleep "$delay"
+      fi
+    fi
+    resume_args=""
+    if [ -s "$dest" ]; then
+      have="$(wc -c < "$dest" | tr -d ' ')"
+      say "断点续传：已有 $(human_bytes "$have")，从该位置继续。"
+      resume_args="-C -"
+    else
+      say "正在下载（第 ${try}/${max_tries} 次）：${label}"
+    fi
+    codefile="$WORK/download-code"
+    errfile="$WORK/download.err"
+    rm -f "$codefile" "$errfile"
+    # shellcheck disable=SC2086
+    "$curl_bin" -sS -L $resume_args --connect-timeout 20 --max-time 600 \
+      -H "User-Agent: cown-vpn-fetch-libbox" \
+      -o "$dest" -w '%{http_code}' \
+      "$url" >"$codefile" 2>"$errfile" &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ -f "$dest" ]; then
+        now="$(wc -c < "$dest" | tr -d ' ')"
+        emit_progress "$now" "$total"
+      fi
+      if [ "$interval" = "0" ]; then
+        break
+      fi
+      sleep "$interval"
+    done
+    curl_status=0
+    wait "$pid" || curl_status=$?
+    if [ -f "$dest" ]; then
+      now="$(wc -c < "$dest" | tr -d ' ')"
+      FORCE_PROGRESS=1
+      emit_progress "$now" "$total"
+      FORCE_PROGRESS=0
+    fi
+    code="$(tr -d '[:space:]' < "$codefile" 2>/dev/null || true)"
+    DOWNLOAD_HTTP="$code"
+    if [ "$code" = "404" ]; then
+      say "原因：下载失败，服务器返回 HTTP 404。不会继续重试这个地址。" >&2
+      if [ -s "$errfile" ]; then
+        sed 's/^/  /' "$errfile" >&2 || true
+      fi
+      rm -f "$dest"
+      record_local_event "download" "download_failed" "HTTP 404 ${label}"
+      return 1
+    fi
+    if [ "$code" = "416" ]; then
+      say "断点位置无效，丢弃未完成的文件后重新下载。" >&2
+      rm -f "$dest"
+      LAST_PROGRESS_MARK=""
+      try=$((try + 1))
+      continue
+    fi
+    size=0
+    if [ -f "$dest" ]; then
+      size="$(wc -c < "$dest" | tr -d ' ')"
+    fi
+    if [ "$curl_status" -eq 0 ] && [ "$size" -gt 0 ] && { [ "$code" = "200" ] || [ "$code" = "206" ] || [ "$code" = "000" ] || [ -z "$code" ]; }; then
+      DOWNLOAD_OK=1
+      say "下载完成：$(human_bytes "$size")。"
+      return 0
+    fi
+    if [ "$curl_status" -ne 0 ] || [ "$code" = "000" ] || [ -z "$code" ]; then
+      say "原因：下载时网络中断（HTTP ${code:-未知}）。未完成的文件会留着，下次从断点继续。" >&2
+    else
+      say "原因：下载失败，HTTP ${code}。" >&2
+    fi
+    if [ -s "$errfile" ]; then
+      sed 's/^/  /' "$errfile" >&2 || true
+    fi
+    if [ "$try" -ge "$max_tries" ]; then
+      say "已重试 ${max_tries} 次，仍然失败。" >&2
+      record_local_event "download" "download_failed" "HTTP ${code:-未知} ${label} 已重试 ${max_tries} 次"
+      return 1
+    fi
+    try=$((try + 1))
+  done
+  record_local_event "download" "download_failed" "下载失败 ${label}"
+  return 1
+}
+
 validate_aar() {
   file=$1
   size="$(wc -c < "$file" | tr -d ' ')"
@@ -213,37 +485,26 @@ download_validated_and_install() {
   tag=$2
   relation=$3
   ensure_work
-  dest="$WORK/libbox.aar"
-  err="$WORK/curl-aar.err"
-  rm -f "$dest"
+  mkdir -p "$ROOT/android/app/libs" || return 1
+  dest="$ROOT/android/app/libs/libbox.aar.partial"
   say "正在下载预编译 libbox.aar（Release ${tag}）"
   say "地址：$url"
-  curl_status=0
-  code="$(curl -sS -L --retry 2 --retry-delay 2 --connect-timeout 20 --max-time 600 \
-    -H "User-Agent: cown-vpn-fetch-libbox" \
-    -o "$dest" -w '%{http_code}' \
-    "$url" 2>"$err")" || curl_status=$?
-  if [ "$curl_status" -ne 0 ] || [ ! -s "$dest" ] || { [ "$code" != "200" ] && [ "$code" != "000" ]; }; then
-    if [ "$code" = "404" ]; then
+  say "下载会显示进度或已下载大小；失败会自动重试，并尽可能断点续传。"
+  if ! download_file "$url" "$dest" "libbox.aar"; then
+    if [ "${DOWNLOAD_HTTP:-}" = "404" ]; then
       say "原因：预编译地址返回 HTTP 404，没有这个版本的 libbox.aar。" >&2
-    elif [ "$curl_status" -ne 0 ] || [ "$code" = "000" ]; then
-      say "原因：下载预编译 AAR 时网络失败（HTTP ${code:-未知}）。" >&2
-    else
-      say "原因：下载预编译 AAR 失败，HTTP ${code}。" >&2
     fi
     say "地址：$url" >&2
-    if [ -s "$err" ]; then
-      sed 's/^/  /' "$err" >&2 || true
-    fi
-    rm -f "$dest"
     return 1
   fi
   if ! validate_aar "$dest"; then
     say "地址：$url" >&2
     rm -f "$dest"
+    record_local_event "download" "download_failed" "预编译 AAR 校验失败 Release ${tag}"
     return 1
   fi
-  install_prebuilt "$dest" "$tag" "$url" "$relation"
+  install_prebuilt "$dest" "$tag" "$url" "$relation" || return 1
+  rm -f "$dest"
 }
 
 download_exact_url() {
@@ -341,18 +602,27 @@ try_download() {
   url="$(printf '%s\n' "$choice" | awk -F '\t' 'NR==1 {print $3}')"
   case "$kind" in
     exact)
+      announce_newer_prebuilt "$index" "$tag"
       say "找到与 v${VERSION} 一致的 Release：${tag}"
       download_validated_and_install "$url" "$tag" exact || return 1
       ;;
     closest)
+      announce_newer_prebuilt "$index" "$tag"
       say "没有与 v${VERSION} 完全一致、且带 libbox.aar 的 Release。"
       say "改用同一主次版本里最接近的 Release：${tag}"
       download_validated_and_install "$url" "$tag" closest || return 1
       ;;
     mismatch)
       say "原因：版本不匹配。请求的是 sing-box v${VERSION}，带 libbox.aar 的最近 Release 是 ${tag}，主版本或次版本不同。" >&2
+      req_major="$(printf '%s' "$VERSION" | sed 's/^[vV]//' | cut -d. -f1)"
+      tag_major="$(printf '%s' "$tag" | sed 's/^[vV]//' | cut -d. -f1)"
+      if [ -n "$req_major" ] && [ "$req_major" = "$tag_major" ]; then
+        tag_plain="$(printf '%s' "$tag" | sed 's/^[vV]//')"
+        say "提示：同一主版本有更新版本 ${tag} 可用，但次版本不同，不会自动下载。若要使用，请设置 SING_BOX_VERSION=${tag_plain} 后重新运行。不会跨主版本。" >&2
+      fi
       say "不下载 ${tag}。将回退到本地编译 v${VERSION}。" >&2
       say "最近的预编译页：https://github.com/${PREBUILT_REPO}/releases/tag/${tag}" >&2
+      record_local_event "download" "download_failed" "版本不匹配 请求 v${VERSION} 最近 ${tag} 不下载"
       return 1
       ;;
     none)
@@ -521,14 +791,13 @@ sing-box v${VERSION} 优先找 \$ANDROID_HOME/ndk/${NDK_PREFERRED}。
   say "环境检查通过。开始下载 sing-box v${VERSION} 源码…"
   ensure_work
   SRC_URL="https://github.com/SagerNet/sing-box/archive/refs/tags/v${VERSION}.tar.gz"
-  if ! curl -fL --retry 2 --retry-delay 1 --connect-timeout 20 --max-time 180 -o "$WORK/src.tar.gz" "$SRC_URL" 2>"$WORK/curl.err"; then
-    if grep -E -q '404|Not Found' "$WORK/curl.err"; then
+  if ! download_file "$SRC_URL" "$WORK/src.tar.gz" "sing-box v${VERSION} 源码"; then
+    if [ "${DOWNLOAD_HTTP:-}" = "404" ]; then
       say "原因：官方没有 sing-box v${VERSION} 的源码包（HTTP 404）。" >&2
       say "地址：$SRC_URL" >&2
     else
       say "原因：下载源码时网络失败。" >&2
       say "地址：$SRC_URL" >&2
-      sed 's/^/  /' "$WORK/curl.err" >&2 || true
     fi
     exit 1
   fi

@@ -172,6 +172,27 @@ class NodeManagementTest {
     }
 
     @Test
+    fun refreshUpdatesSameNameAndKeepsLocalNodes() {
+        val first = parseSubscription("# 甲\n" + conf("a.example.com:51820")) as SubscriptionResult.Ok
+        val local = parseSubscription("# 自建\n" + conf("local.example.com:51820")) as SubscriptionResult.Ok
+        var book = NodeBook().added(first.nodes, 1L) { "a" }.added(local.nodes, 2L) { "local" }
+        book = book.withSubscription("https://example.com/sub", 1L).withSelected("local")
+        val updated = parseSubscription("# 甲\n" + conf("b.example.com:51820")) as SubscriptionResult.Ok
+        val next = book.refreshed(updated.nodes, 9L) { "new" }
+        assertEquals(2, next.nodes.size)
+        assertEquals("a", next.nodes[0].id)
+        assertEquals("b.example.com:51820", next.nodes[0].endpoint)
+        assertEquals("local", next.nodes[1].id)
+        assertEquals("local", next.selectedId)
+        assertEquals(9L, next.subscriptionUpdatedAt)
+        val decoded = decodeNodeBook(next.encode())
+        assertEquals("https://example.com/sub", decoded.subscriptionUrl)
+        assertEquals(9L, decoded.subscriptionUpdatedAt)
+        assertEquals("优先 12 ms", nodeLatencyMark(12, true))
+        assertEquals("未测", nodeLatencyMark(null, false))
+    }
+
+    @Test
     fun subscriptionUrlErrors() {
         assertEquals("订阅地址为空", subscriptionUrlError("  "))
         assertEquals("仅支持 http 或 https 订阅链接", subscriptionUrlError("file:///tmp/a.conf"))

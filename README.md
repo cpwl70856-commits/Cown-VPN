@@ -15,6 +15,20 @@ Cown VPN 是跨平台 WireGuard **桌面**客户端，基于 [wireguard-go](http
 
 ---
 
+## 快速开始
+
+给要用客户端的人，不是给编译环境。节点可以先导入，连接前才需要准备程序。
+
+1. **桌面**：打开客户端，用剪贴板、文件或订阅导入节点，点「连接」。窗口会显示「正在连接」「已连接」或「连接失败」。失败时下面有原因和建议。简单模式会自动选节点；高级模式自己选。
+2. **还没装 sing-box**：连接失败会提示运行 `./scripts/fetch-sing-box.sh`（Windows 按提示手动放好 `sing-box.exe`）。这一步失败不需要先装完整编译环境。
+3. **Android**：用 Android Studio 打开 `android/` 就能管理节点。要连接时，在仓库根目录运行 `./android/scripts/fetch_libbox.sh`（或 `./gradlew fetchLibbox`）。脚本**优先下载**预编译 `libbox.aar`，下载时会显示进度或已下载大小，失败会自动重试，并尽可能断点续传。只有下载失败才需要 Go、JDK、SDK、NDK。下好后重新编译安装。不要把 AAR 提交进 git。
+4. **iOS**：在应用里管理节点，导出 `.conf` 或二维码，打开官方 WireGuard。本阶段不做 Network Extension 签名。订阅可以手动刷新，并看到上次更新时间。
+5. **出了问题**：桌面和 Android 里点「最近日志」。日志只在本机，已去掉私钥和密码，不会上传。
+
+开发者的编译、测试命令在文末「开发」。
+
+---
+
 ## 首次运行 / First-time Setup
 
 仓库不提交 sing-box 二进制，也不提交 `libbox.aar`。第一次连接前，按你用的平台准备程序。节点管理不依赖这一步。
@@ -59,7 +73,9 @@ Cown VPN 是跨平台 WireGuard **桌面**客户端，基于 [wireguard-go](http
 ./gradlew fetchLibbox
 ```
 
-脚本先下载预编译文件：
+脚本先下载预编译文件。下载会显示百分比或已下载大小；网络中断会自动重试（默认最多 3 次），未下完的文件留在 `android/app/libs/libbox.aar.partial`，下次从断点继续。同一主版本里如果有更新的补丁，脚本会提示，但不会自动跨次版本或主版本。要换版本，设置 `SING_BOX_VERSION`。
+
+来源如下：
 
 | 项 | 值 |
 |----|----|
@@ -270,7 +286,9 @@ iOS 本阶段仍是节点管理、导出 `.conf` / 二维码，并用官方 Wire
 
 ### 以后接入调试上报
 
-连接失败、解析失败、以及找不到 sing-box，都会记到 `feedback.log`。解析失败的类别是 `parse`，找不到程序是 `missing-binary`。`internal/diag.Record` 先去掉私钥和整份配置，再调用 `diag.DefaultReporter`。默认 reporter 什么都不上传。要接自动调试，在进程启动时替换它：
+连接失败、解析失败、找不到 sing-box，以及脚本侧的下载失败，都会记到本机 `feedback.log`。每一行是「时间、类别、事件、说明」。事件名包括 `connect_failed`、`parse_failed`、`missing_binary`、`download_failed`。解析失败的类别是 `parse`，找不到程序是 `missing-binary`。桌面和 Android 的「最近日志」读的就是这份文件，只在本机打开，不会上传。
+
+`internal/diag.Record` 先去掉私钥、分享链接里的账号和整份配置，再调用 `diag.DefaultReporter`。默认 reporter 什么都不上传。要接自动调试，在进程启动时替换它：
 
 ```go
 diag.DefaultReporter = myReporter{}

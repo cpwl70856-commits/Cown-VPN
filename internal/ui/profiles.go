@@ -34,6 +34,8 @@ func (ui *clientUI) refreshProfileSelect() {
 			label += fmt.Sprintf(" · %dms", p.LatencyMs)
 		} else if p.LatencyMs < 0 {
 			label += " · 无响应"
+		} else if strings.TrimSpace(p.Endpoint) != "" {
+			label += " · 未测"
 		}
 		names = append(names, label)
 		ids = append(ids, p.ID)

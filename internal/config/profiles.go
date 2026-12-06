@@ -107,6 +107,21 @@ func newProfileID(name string) string {
 	return fmt.Sprintf("%s_%d", base, time.Now().UnixNano()%1_000_000_000)
 }
 
+// ProfileIDByName returns the first profile whose display name matches.
+// An empty name matches nothing, so a refresh can still add unnamed nodes.
+func ProfileIDByName(list []ProfileMeta, name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	for _, p := range list {
+		if p.Name == name {
+			return p.ID
+		}
+	}
+	return ""
+}
+
 // ListProfiles returns profile metadata (default first).
 func ListProfiles() ([]ProfileMeta, string, error) {
 	idx, err := LoadProfileIndex()

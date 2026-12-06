@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -87,21 +88,97 @@ func (ui *clientUI) configForConnect() (*config.Config, error) {
 	return cfg, nil
 }
 
-func (ui *clientUI) importText(text, source string) {
+func (ui *clientUI) importText(text, source string) int {
 	parsed, err := node.Parse(text)
 	if err != nil {
 		diag.Record(diag.Category("parse", err.Error()), err.Error())
 		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 		ui.appendLog("error", source+"导入失败: "+err.Error())
-		return
+		return 0
 	}
-	ui.addImportedNodes(parsed, source)
+	return ui.addImportedNodes(parsed, source)
 }
 
-func (ui *clientUI) addImportedNodes(parsed *node.Subscription, source string) {
+func (ui *clientUI) rememberSubscription(url string, updated bool) {
+	if ui.settings == nil {
+		ui.settings = config.DefaultSettings()
+	}
+	ui.settings.SubscriptionURL = strings.TrimSpace(url)
+	if updated {
+		ui.settings.SubscriptionUpdatedAt = time.Now()
+	}
+	_ = config.SaveSettings(ui.settings)
+	ui.refreshSubscriptionNote()
+}
+
+func (ui *clientUI) refreshSubscriptionNote() {
+	if ui.subNote == nil {
+		return
+	}
+	if ui.settings == nil || ui.settings.SubscriptionUpdatedAt.IsZero() {
+		if ui.settings != nil && strings.TrimSpace(ui.settings.SubscriptionURL) != "" {
+			ui.subNote.SetText("已保存订阅链接，还没有成功更新。可以点「刷新订阅」。")
+			return
+		}
+		ui.subNote.SetText("还没有订阅更新记录。导入订阅链接后可以手动刷新。")
+		return
+	}
+	ui.subNote.SetText("上次订阅更新：" + ui.settings.SubscriptionUpdatedAt.Local().Format("2006-01-02 15:04"))
+}
+
+func (ui *clientUI) refreshSubscription() {
+	url := ""
+	if ui.settings != nil {
+		url = strings.TrimSpace(ui.settings.SubscriptionURL)
+	}
+	if url == "" {
+		dialog.ShowInformation("刷新订阅", "还没有保存订阅链接。请先用「订阅链接」导入一次，之后就可以在这里刷新，并看到上次更新时间。", ui.win)
+		return
+	}
+	if _, err := config.ValidateSubscriptionURL(url); err != nil {
+		diag.Record("subscription", err.Error())
+		dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
+		return
+	}
+	ui.appendLog("info", "正在刷新订阅…")
+	go func() {
+		body, err := config.FetchSubscription(context.Background(), url)
+		fyne.Do(func() {
+			if err != nil {
+				diag.Record(diag.Category("subscription", err.Error()), err.Error())
+				dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
+				ui.appendLog("error", "订阅刷新失败: "+err.Error())
+				return
+			}
+			parsed, perr := node.Parse(body)
+			if perr != nil {
+				diag.Record(diag.Category("parse", perr.Error()), perr.Error())
+				dialog.ShowError(fmt.Errorf("%s", errs.Friendly(perr)), ui.win)
+				ui.appendLog("error", "订阅刷新失败: "+perr.Error())
+				return
+			}
+			if ui.addImportedNodesMode(parsed, "订阅刷新", true) > 0 {
+				ui.rememberSubscription(url, true)
+			}
+		})
+	}()
+}
+
+func (ui *clientUI) addImportedNodes(parsed *node.Subscription, source string) int {
+	return ui.addImportedNodesMode(parsed, source, false)
+}
+
+func (ui *clientUI) addImportedNodesMode(parsed *node.Subscription, source string, refresh bool) int {
 	if parsed == nil || len(parsed.Nodes) == 0 {
 		dialog.ShowError(fmt.Errorf("没有可导入的节点"), ui.win)
-		return
+		return 0
+	}
+	list, _, _ := config.ListProfiles()
+	byName := map[string]string{}
+	for _, meta := range list {
+		if byName[meta.Name] == "" {
+			byName[meta.Name] = meta.ID
+		}
 	}
 	var first string
 	var firstNode *node.Node
@@ -112,25 +189,42 @@ func (ui *clientUI) addImportedNodes(parsed *node.Subscription, source string) {
 			name = "导入节点"
 			item.Name = name
 		}
-		id, err := node.Save("", item)
+		id := ""
+		if refresh {
+			id = byName[name]
+			if id == "" {
+				id = config.ProfileIDByName(list, name)
+			}
+		}
+		saved, err := node.Save(id, item)
 		if err != nil {
 			diag.Record("import", err.Error())
 			ui.appendLog("warn", "保存节点失败: "+errs.Friendly(err))
 			continue
 		}
+		if refresh {
+			byName[name] = saved
+		}
 		added++
 		if first == "" {
-			first = id
+			first = saved
 			firstNode = item
 		}
 	}
 	if added == 0 {
 		dialog.ShowError(fmt.Errorf("节点已解析，但保存失败"), ui.win)
-		return
+		return 0
 	}
-	ui.rememberSelection(first)
-	if firstNode != nil {
-		ui.showNode(firstNode)
+	if !refresh || ui.activeProfile == "" {
+		ui.rememberSelection(first)
+		if firstNode != nil {
+			ui.showNode(firstNode)
+		}
+	} else if n, err := node.Load(ui.activeProfile); err == nil {
+		ui.showNode(n)
+		ui.refreshProfileSelect()
+	} else {
+		ui.refreshProfileSelect()
 	}
 	ui.refreshProfileSelect()
 	extra := ""
@@ -142,7 +236,12 @@ func (ui *clientUI) addImportedNodes(parsed *node.Subscription, source string) {
 		}
 	}
 	ui.appendLog("info", fmt.Sprintf("已从%s导入 %d 个节点%s", source, added, extra))
+	if refresh {
+		dialog.ShowInformation("订阅已刷新", fmt.Sprintf("已更新 %d 个节点%s。同名节点会就地更新，不会另外复制一份。上次更新时间显示在窗口上方。", added, extra), ui.win)
+		return added
+	}
 	dialog.ShowInformation("导入成功", fmt.Sprintf("已导入 %d 个节点%s。当前已选中第一个。可在「管理节点」里重命名、设为默认或测试延迟。", added, extra), ui.win)
+	return added
 }
 
 func (ui *clientUI) importSubscriptionDialog() {
@@ -161,17 +260,20 @@ func (ui *clientUI) importSubscriptionDialog() {
 			dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 			return
 		}
+		ui.rememberSubscription(raw, false)
 		ui.appendLog("info", "正在下载订阅…")
 		go func() {
 			body, err := config.FetchSubscription(context.Background(), raw)
 			fyne.Do(func() {
 				if err != nil {
-					diag.Record("subscription", err.Error())
+					diag.Record(diag.Category("subscription", err.Error()), err.Error())
 					dialog.ShowError(fmt.Errorf("%s", errs.Friendly(err)), ui.win)
 					ui.appendLog("error", "订阅下载失败: "+err.Error())
 					return
 				}
-				ui.importText(body, "订阅")
+				if ui.importText(body, "订阅") > 0 {
+					ui.rememberSubscription(raw, true)
+				}
 			})
 		}()
 	}, ui.win)

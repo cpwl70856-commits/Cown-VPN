@@ -17,7 +17,8 @@ val libboxMissingMessage = """
   ./gradlew fetchLibbox
 
 脚本会优先尝试下载预编译 libbox.aar（GitHub：singbox-android/libbox 的 Release，资产名 libbox.aar，默认对应 sing-box 1.14.6）。
-下载失败（HTTP 404、网络错误、主/次版本不匹配、文件无效）才会在本机编译。
+下载会显示进度或已下载大小；失败会自动重试，并尽可能断点续传。
+下载失败（HTTP 404、网络错误、主/次版本不匹配、文件无效）才会在本机编译。同一主版本里若有更新的补丁，脚本会提示，但不会自动跨次版本或主版本。
 本机编译需要 Go 1.26+、OpenJDK 17、Android SDK、NDK，以及 GOPATH/bin 里的 gomobile 和 gobind。
 要跳过下载、直接编译：COWN_FORCE_BUILD_LIBBOX=1。版本：SING_BOX_VERSION（默认 1.14.6）。
 生成 AAR 后请重新 Sync，并重新编译安装。不要把 AAR 提交进 git。

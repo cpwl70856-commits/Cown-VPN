@@ -121,29 +121,31 @@ internal object TunnelController {
     fun noteEngineFailure(message: String) {
         val ctx = appContext
         Log.w(TAG, "engine failed")
+        val explained = explainFailure(message)
+        TunnelState.status.postValue("failed")
+        TunnelState.message.postValue(explained)
+        TunnelState.appendLog("连接失败：$explained")
         if (reconnectArmed && desiredUp && !userStopped && reconnectAttempt < 5 && ctx != null && NodeStore.load(ctx).autoReconnect) {
-            TunnelState.status.postValue("disconnected")
-            TunnelState.message.postValue(message)
-            if (ctx != null) Feedback.record(ctx, "reconnect", message)
+            Feedback.record(ctx, "reconnect", explained)
             scheduleReconnect()
             return
         }
         desiredUp = false
         reachedUp = false
         reconnectArmed = false
-        TunnelState.status.postValue("disconnected")
         TunnelState.stats.postValue("")
-        TunnelState.message.postValue(message)
-        if (ctx != null) Feedback.record(ctx, "connect", message)
+        if (ctx != null) Feedback.record(ctx, "connect", explained)
     }
 
     fun publishState() {
         if (SingBoxRuntime.running) {
             reachedUp = true
             TunnelState.status.postValue("connected")
-        } else if (TunnelState.status.value != "connecting") {
-            TunnelState.status.postValue("disconnected")
+            return
         }
+        val current = TunnelState.status.value
+        if (current == "connecting" || current == "failed") return
+        TunnelState.status.postValue("disconnected")
     }
 
     private fun connectTarget(context: Context): WgNode? {
@@ -165,15 +167,8 @@ internal object TunnelController {
                 TunnelState.appendLog("正在连接 ${node.name}（${node.protocol}，$routeLabel）")
             }
         } catch (error: Exception) {
-            val message = error.message ?: "连接失败"
-            if (reconnecting && desiredUp && !userStopped) {
-                TunnelState.message.postValue(message)
-                Feedback.record(context, "reconnect", message)
-                reconnectArmed = true
-                scheduleReconnect()
-                return
-            }
-            noteEngineFailure(message)
+            if (reconnecting) reconnectArmed = true
+            noteEngineFailure(error.message ?: "连接失败")
         }
     }
 

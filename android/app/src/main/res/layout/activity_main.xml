@@ -124,6 +124,22 @@
                 android:text="@string/action_subscribe" />
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/refreshSub"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:text="@string/action_refresh_sub" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/recentLogs"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:text="@string/action_recent_logs" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/validateConf"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="wrap_content"

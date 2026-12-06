@@ -11,6 +11,7 @@ struct ContentView: View {
     @State private var message = ""
     @State private var pasteText = ""
     @State private var subscriptionURL = ""
+    @State private var lastSubUpdate = ""
     @State private var showPaste = false
     @State private var showSubscribe = false
     @State private var shareItem: ShareFile?
@@ -43,7 +44,13 @@ struct ContentView: View {
                 Section("添加节点") {
                     Button("粘贴配置") { showPaste = true }
                     Button("订阅链接") { showSubscribe = true }
-                    Text("本阶段 iOS 仍导入 WireGuard：wg-quick、多段配置、Base64、vpn:// 和 wireguard://。多协议订阅请用 Android 或桌面端。订阅只从你填写的地址下载。")
+                    Button("刷新订阅") { Task { await refreshSavedSubscription() } }
+                    if !lastSubUpdate.isEmpty {
+                        Text("上次订阅更新：\(lastSubUpdate)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("本阶段 iOS 仍导入 WireGuard：wg-quick、多段配置、Base64、vpn:// 和 wireguard://。多协议订阅请用 Android 或桌面端。订阅只从你填写的地址下载。刷新不会上传日志。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -95,6 +102,7 @@ struct ContentView: View {
             }
             .onAppear {
                 book = NodeStore.load(in: storeDirectory)
+                lastSubUpdate = UserDefaults.standard.string(forKey: Self.subAtKey) ?? ""
                 Task {
                     await vpn.refreshStatus()
                     statusText = vpn.isConnected ? "已连接" : "未连接"
@@ -167,19 +175,23 @@ struct ContentView: View {
         }
     }
 
-    private func importText(_ text: String, source: String) {
+    private func importText(_ text: String, source: String, refresh: Bool = false) {
         switch parseSubscription(text) {
         case let .err(error):
             message = error
         case let .ok(nodes, skipped, _):
-            update(book.added(nodes))
+            if refresh {
+                update(book.refreshed(nodes))
+            } else {
+                update(book.added(nodes))
+            }
             var note = "已从\(source)导入 \(nodes.count) 个节点"
             if skipped > 0 { note += "，跳过 \(skipped) 个" }
             message = note
         }
     }
 
-    private func fetchSubscription(_ raw: String) async {
+    private func fetchSubscription(_ raw: String, refresh: Bool = false) async {
         if let error = subscriptionURLError(raw) {
             message = error
             return
@@ -201,9 +213,30 @@ struct ContentView: View {
                 message = "订阅内容为空"
                 return
             }
-            importText(body, source: "订阅")
+            importText(body, source: refresh ? "订阅刷新" : "订阅", refresh: refresh)
+            if message.hasPrefix("已从") {
+                rememberSubscription(raw, updated: true)
+            }
         } catch {
             message = "订阅下载失败：请检查网络和链接"
+        }
+    }
+
+    private func refreshSavedSubscription() async {
+        let saved = UserDefaults.standard.string(forKey: Self.subURLKey) ?? subscriptionURL
+        if saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            message = "还没有保存订阅链接。请先用「订阅链接」导入一次，之后就可以刷新，并看到上次更新时间。"
+            return
+        }
+        await fetchSubscription(saved, refresh: true)
+    }
+
+    private func rememberSubscription(_ url: String, updated: Bool) {
+        UserDefaults.standard.set(url, forKey: Self.subURLKey)
+        if updated {
+            let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .short)
+            UserDefaults.standard.set(stamp, forKey: Self.subAtKey)
+            lastSubUpdate = stamp
         }
     }
 
@@ -249,8 +282,8 @@ struct ContentView: View {
             statusText = "已连接"
             message = ""
         } catch {
-            statusText = "未连接"
-            message = "连接失败：\(error.localizedDescription)。若尚未签名 Network Extension，请改用分享或二维码导入官方 WireGuard。"
+            statusText = "连接失败"
+            message = "连接失败：\(error.localizedDescription)。若尚未签名 Network Extension，请改用分享或二维码，把节点交给官方 WireGuard。"
         }
     }
 
@@ -273,6 +306,11 @@ struct ContentView: View {
         guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cg)
     }
+}
+
+private extension ContentView {
+    static let subURLKey = "cown.subscriptionURL"
+    static let subAtKey = "cown.subscriptionUpdatedAt"
 }
 
 private struct ShareFile: Identifiable {

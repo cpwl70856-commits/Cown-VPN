@@ -19,6 +19,8 @@ internal data class NodeBook(
     val defaultId: String = "",
     val autoReconnect: Boolean = false,
     val nodes: List<WgNode> = emptyList(),
+    val subscriptionUrl: String = "",
+    val subscriptionUpdatedAt: Long = 0,
 ) {
     fun selectedOrDefault(): WgNode? =
         nodes.firstOrNull { it.id == selectedId }
@@ -89,10 +91,48 @@ internal data class NodeBook(
 
     fun withAutoReconnect(on: Boolean): NodeBook = copy(autoReconnect = on)
 
+    fun withSubscription(url: String, updatedAt: Long): NodeBook =
+        copy(subscriptionUrl = url.trim(), subscriptionUpdatedAt = updatedAt)
+
+    /**
+     * Re-applies a subscription. Nodes with the same name are updated in place.
+     * Other nodes stay. New names are appended.
+     */
+    fun refreshed(incoming: List<ParsedNode>, now: Long, newId: (Int) -> String = { UUID.randomUUID().toString() }): NodeBook {
+        if (incoming.isEmpty()) return copy(subscriptionUpdatedAt = if (now > 0) now else subscriptionUpdatedAt)
+        val usedNames = mutableSetOf<String>()
+        val replaced = nodes.map { old ->
+            val inc = incoming.firstOrNull { it.name.isNotBlank() && it.name == old.name && it.name !in usedNames }
+            if (inc == null) {
+                old
+            } else {
+                usedNames += inc.name
+                old.copy(
+                    name = inc.name,
+                    configText = inc.configText,
+                    endpoint = inc.endpoint,
+                    protocol = inc.protocol.ifBlank { old.protocol },
+                    updatedAt = now,
+                )
+            }
+        }
+        val extras = incoming.filter { it.name.isBlank() || it.name !in usedNames }
+        val base = copy(nodes = replaced, subscriptionUpdatedAt = now)
+        if (extras.isEmpty()) return base
+        val grown = base.added(extras, now, newId)
+        return if (selectedId.isNotBlank() && grown.nodes.any { it.id == selectedId }) {
+            grown.copy(selectedId = selectedId)
+        } else {
+            grown
+        }
+    }
+
     fun encode(): String = buildString {
         append("{\"selectedId\":").append(jsonQuote(selectedId))
         append(",\"defaultId\":").append(jsonQuote(defaultId))
         append(",\"autoReconnect\":").append(if (autoReconnect) "true" else "false")
+        append(",\"subscriptionUrl\":").append(jsonQuote(subscriptionUrl))
+        append(",\"subscriptionUpdatedAt\":").append(subscriptionUpdatedAt)
         append(",\"nodes\":[")
         nodes.forEachIndexed { index, node ->
             if (index > 0) append(',')
@@ -152,6 +192,8 @@ internal fun decodeNodeBook(text: String): NodeBook {
         defaultId = root["defaultId"] as? String ?: "",
         autoReconnect = root["autoReconnect"] as? Boolean ?: false,
         nodes = nodes,
+        subscriptionUrl = root["subscriptionUrl"] as? String ?: "",
+        subscriptionUpdatedAt = (root["subscriptionUpdatedAt"] as? Number)?.toLong() ?: 0L,
     )
 }
 

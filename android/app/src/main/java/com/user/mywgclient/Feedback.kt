@@ -38,9 +38,12 @@ object Feedback {
     @Volatile
     var reporter: FeedbackReporter = FeedbackReporter { }
 
-    private val secretLine = Regex("(?i)(PrivateKey|PresharedKey)\\s*=\\s*\\S+|\"(private_key|pre_shared_key|password)\"\\s*:\\s*\"[^\"]*\"")
-    private val uriSecret = Regex("(?i)((?:wireguard|wg)://)[^@\\s]+@")
-    private val querySecret = Regex("(?i)(password|private_key|pre_shared_key)=[^&\\s]+")
+    private val secretLine = Regex("(?i)(PrivateKey|PresharedKey)\\s*=\\s*\\S+|\"(private_key|pre_shared_key|password|uuid|id)\"\\s*:\\s*\"[^\"]*\"")
+    private val uriSecret = Regex("(?i)((?:wireguard|wg|vless|trojan|ss|hysteria2|hy2|socks5?)://)[^@\\s]+@")
+    private val vmessSecret = Regex("(?i)(vmess://)[A-Za-z0-9+/=_-]+")
+    private val ssBlob = Regex("(?i)(ss://)[A-Za-z0-9+/=]{8,}")
+    private val urlUser = Regex("([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\\s:@]+:[^/\\s@]+@")
+    private val querySecret = Regex("(?i)(password|private_key|pre_shared_key|token|uuid)=[^&\\s]+")
     private val parseMarkers = listOf(
         "无法解析",
         "缺少字段",
@@ -62,15 +65,38 @@ object Feedback {
         return category.ifBlank { "app" }
     }
 
+    fun eventFor(category: String, message: String): String {
+        val cat = categoryFor(category, message)
+        return when (cat) {
+            "missing-aar" -> "missing_aar"
+            "missing-binary" -> "missing_binary"
+            "parse" -> "parse_failed"
+            "connect", "reconnect" -> "connect_failed"
+            else -> {
+                if (message.contains("下载") && (message.contains("失败") || message.contains("404") || message.contains("网络"))) {
+                    "download_failed"
+                } else {
+                    cat
+                }
+            }
+        }
+    }
+
     fun redact(message: String): String {
         val trimmed = message.trim()
         if (trimmed.isEmpty()) return ""
         val hidden = querySecret.replace(
-            uriSecret.replace(
-                secretLine.replace(message) { match ->
-                    val label = match.groupValues[1].ifBlank { match.groupValues[2].ifBlank { "secret" } }
-                    "$label = [已隐藏]"
-                },
+            urlUser.replace(
+                ssBlob.replace(
+                    vmessSecret.replace(
+                        uriSecret.replace(
+                            secretLine.replace(message) { match ->
+                                val label = match.groupValues[1].ifBlank { match.groupValues[2].ifBlank { "secret" } }
+                                "$label = [已隐藏]"
+                            },
+                        ) { match -> "${match.groupValues[1]}[已隐藏]@" },
+                    ) { match -> "${match.groupValues[1]}[已隐藏]" },
+                ) { match -> "${match.groupValues[1]}[已隐藏]" },
             ) { match -> "${match.groupValues[1]}[已隐藏]@" },
         ) { match -> "${match.groupValues[1]}=[已隐藏]" }
         if (hidden.contains("[Interface]") || hidden.contains("[interface]") || hidden.contains("\"outbounds\"")) {
@@ -80,23 +106,49 @@ object Feedback {
     }
 
     fun record(context: Context, category: String, message: String) {
+        val redacted = redact(message)
         val report = FeedbackReport(
-            category = categoryFor(category, message),
-            message = redact(message),
+            category = categoryFor(category, redacted),
+            message = redacted,
             atMillis = System.currentTimeMillis(),
         )
-        append(context, report)
+        append(context, report, eventFor(report.category, redacted))
         reporter.submit(report)
     }
 
-    private fun append(context: Context, report: FeedbackReport) {
+    fun readRecent(context: Context, limit: Int = 40): String {
+        val header = "最近日志只保存在本机，已去掉私钥和密码，不会上传。\n" +
+            "以后若要接入上报，在进程启动时设置 Feedback.reporter。不要把原始配置附在报告里。\n\n"
+        val file = File(context.filesDir, "feedback.log")
+        if (!file.isFile) return header + "还没有本地日志。"
+        return header + formatRecent(file.readText(), limit)
+    }
+
+    fun formatRecent(text: String, limit: Int): String {
+        val lines = text.trimEnd().lineSequence().filter { it.isNotBlank() }.toList()
+        if (lines.isEmpty()) return "还没有本地日志。"
+        val tail = if (lines.size > limit) lines.takeLast(limit) else lines
+        return tail.joinToString("\n") { presentLine(it) }
+    }
+
+    fun presentLine(line: String): String {
+        val parts = line.split('\t')
+        if (parts.size >= 3) {
+            val copy = parts.toMutableList()
+            copy[copy.lastIndex] = redact(copy.last())
+            return copy.joinToString("\t")
+        }
+        return redact(line)
+    }
+
+    private fun append(context: Context, report: FeedbackReport, event: String) {
         try {
             val file = File(context.filesDir, "feedback.log")
             if (file.length() > 256 * 1024) {
                 val tail = file.readBytes().takeLast(128 * 1024).toByteArray()
                 file.writeBytes(tail)
             }
-            val line = "${report.atMillis}\t${report.category}\t${report.message.replace('\n', ' ')}\n"
+            val line = "${report.atMillis}\t${report.category}\t$event\t${report.message.replace('\n', ' ')}\n"
             file.appendText(line)
         } catch (_: Exception) {
             // Logging must not break connect or import.

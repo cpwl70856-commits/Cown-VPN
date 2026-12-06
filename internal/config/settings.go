@@ -23,6 +23,10 @@ type Settings struct {
 	FollowSystemTheme bool      `json:"follow_system_theme"`
 	// UIMode is "simple" or "advanced". Empty settings files stay on the default.
 	UIMode string `json:"ui_mode,omitempty"`
+	// SubscriptionURL is the last http(s) subscription the user imported.
+	// SubscriptionUpdatedAt is the last time that import or a manual refresh succeeded.
+	SubscriptionURL       string    `json:"subscription_url,omitempty"`
+	SubscriptionUpdatedAt time.Time `json:"subscription_updated_at,omitempty"`
 }
 
 // DefaultSettings returns sensible first-run defaults.
