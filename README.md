@@ -19,7 +19,7 @@ Cown VPN 是跨平台 WireGuard **桌面**客户端，基于 [wireguard-go](http
 
 仓库不提交 sing-box 二进制，也不提交 `libbox.aar`。第一次连接前，按你用的平台准备程序。节点管理不依赖这一步。
 
-版本是 **sing-box 1.14.6**。官方 Release 有桌面 CLI，没有 `libbox.aar`。AAR 要用源码在本机编译。
+版本是 **sing-box 1.14.6**。桌面 CLI 来自 [SagerNet/sing-box Release](https://github.com/SagerNet/sing-box/releases/tag/v1.14.6)。该 Release 不附带 `libbox.aar`。Android 脚本优先从 [singbox-android/libbox](https://github.com/singbox-android/libbox/releases) 下载预编译 AAR，下载失败才在本机编译。
 
 ### 桌面（Linux / macOS）
 
@@ -45,7 +45,7 @@ Cown VPN 是跨平台 WireGuard **桌面**客户端，基于 [wireguard-go](http
 
 ### Android
 
-没有 `android/app/libs/libbox.aar` 时，应用仍可编译、导入节点、跑单元测试。点连接会显示下面的命令，并说明要重新编译安装。
+没有 `android/app/libs/libbox.aar` 时，应用仍可编译、导入节点、跑单元测试。点连接会显示下面的命令，并说明脚本会优先下载预编译 AAR；下载失败才需要完整编译环境；拿到文件后要重新编译安装。
 
 在仓库根目录：
 
@@ -59,7 +59,28 @@ Cown VPN 是跨平台 WireGuard **桌面**客户端，基于 [wireguard-go](http
 ./gradlew fetchLibbox
 ```
 
-编译 AAR 需要：
+脚本先下载预编译文件：
+
+| 项 | 值 |
+|----|----|
+| 来源 | [singbox-android/libbox Releases](https://github.com/singbox-android/libbox/releases) |
+| 默认地址 | https://github.com/singbox-android/libbox/releases/download/1.14.6/libbox.aar |
+| 资产名 | `libbox.aar`（1.14.6 大约 114 MB） |
+| 版本 | `SING_BOX_VERSION`，默认 **1.14.6**。有同名 Release 且带 `libbox.aar` 就用它；没有时，在同一主版本和次版本里选补丁号最接近的 Release（距离相同用较新的） |
+
+这是 singbox-android/libbox 发布的预编译包，按 sing-box 版本打标签。SagerNet/sing-box 官方 Release 提供 CLI 和 APK，不附带 `libbox.aar`。
+
+下载成功后校验：文件存在、至少 1 MiB、是 zip、含 `AndroidManifest.xml`、`classes.jar` 里有 `io.nekohasekai.libbox`、以及 `jni/*/libbox.so`。通过后写入 `android/app/libs/libbox.aar`。
+
+下面这些情况会用中文说明原因，然后自动回退到原来的本地编译。环境不够时只列出缺项，不会假装编译成功：
+
+- HTTP 404，或 Release 列表里没有 `libbox.aar`
+- 网络错误
+- 最近的预编译包主版本或次版本与 `SING_BOX_VERSION` 不同（版本不匹配，不使用那份文件）
+- 文件过小、不是 zip，或缺少上面列出的内容
+- 设置了 `COWN_FORCE_BUILD_LIBBOX=1`（跳过下载，直接编译）
+
+本地编译才需要这些环境：
 
 | 环境 | 要求 |
 |------|------|
@@ -76,7 +97,7 @@ export PATH="$(go env GOPATH)/bin:$PATH"
 gomobile init
 ```
 
-成功后脚本会把 AAR 写到 `android/app/libs/libbox.aar`。接着在 Android Studio 里 Sync，或执行 `./gradlew assembleDebug`，**重新安装**后再连接。Gradle Sync / 构建如果发现没有 AAR，会打印同样的中文说明，**不会让构建失败**。不要提交 AAR。
+成功后（下载或编译）脚本都会把 AAR 写到 `android/app/libs/libbox.aar`。接着在 Android Studio 里 Sync，或执行 `./gradlew assembleDebug`，**重新安装**后再连接。Gradle Sync / 构建如果发现没有 AAR，会打印同样的中文说明，**不会让构建失败**。不要提交 AAR。
 
 `com.wireguard.android:tunnel` 只用来校验 wg-quick，不再单独开一条 VPN。
 
@@ -87,7 +108,7 @@ gomobile init
 ### 没有程序时会发生什么
 
 - 桌面：可以导入和管理节点。连接、测试配置会提示 `./scripts/fetch-sing-box.sh`，以及 `COWN_SINGBOX` / `PATH`。
-- Android：可以导入和管理节点。连接提示 `./android/scripts/fetch_libbox.sh` 和 `./gradlew fetchLibbox`，并提醒生成 AAR 后要重新编译安装。
+- Android：可以导入和管理节点。连接提示 `./android/scripts/fetch_libbox.sh` 和 `./gradlew fetchLibbox`，并说明脚本会优先尝试下载预编译 AAR，失败才本机编译，生成后要重新编译安装。
 - 这些失败会写入本机 `feedback.log`（桌面在配置目录，Android 在应用私有目录），类别是 `missing-binary` 或 `missing-aar`。私钥和整份配置会被去掉。默认 reporter 不上传。
 
 ---
@@ -228,7 +249,7 @@ Listen Port 留空由系统分配，或关掉占用该 UDP 端口的进程。
 
 桌面客户端执行本机的 `sing-box run`。没有找到程序时，连接失败并给出 `./scripts/fetch-sing-box.sh` 和 `COWN_SINGBOX`，**不会**退回 wireguard-go。测试服务器 `cmd/server` 仍然是 wireguard-go。桌面「测试配置」运行 `sing-box check`，不打开隧道。「测试 TUN」仍只检查本进程能不能创建网卡。
 
-Android 在 `libbox.aar` 存在时用 `Libbox.setup` 和 `CommandServer.startOrReloadService`，由 `VpnService` 的 `openTun` 建立 TUN。没有 AAR 时应用仍能编译和管理节点，连接会提示运行 `./android/scripts/fetch_libbox.sh`（或 `./gradlew fetchLibbox`）并重新编译安装。官方 `com.wireguard.android:tunnel` 只用来校验 wg-quick，不再调用 `GoBackend.setState`。
+Android 在 `libbox.aar` 存在时用 `Libbox.setup` 和 `CommandServer.startOrReloadService`，由 `VpnService` 的 `openTun` 建立 TUN。没有 AAR 时应用仍能编译和管理节点，连接会提示运行 `./android/scripts/fetch_libbox.sh`（或 `./gradlew fetchLibbox`）。该脚本优先下载 singbox-android/libbox 的预编译 AAR，失败再本地编译，然后需要重新编译安装。官方 `com.wireguard.android:tunnel` 只用来校验 wg-quick，不再调用 `GoBackend.setState`。
 
 iOS 本阶段仍是节点管理、导出 `.conf` / 二维码，并用官方 WireGuard 打开。多协议导入在 Android 和桌面。
 
@@ -259,7 +280,7 @@ diag.DefaultReporter = myReporter{}
 
 ## Android
 
-用 Android Studio 打开 **`android/`** 目录（或在该目录执行 `./gradlew assembleDebug testDebugUnitTest`）。没有 `libbox.aar` 时 Gradle 只打印中文说明，构建和 `testDebugUnitTest` 仍然进行。连接前运行 `./android/scripts/fetch_libbox.sh` 或 `./gradlew fetchLibbox`，然后重新编译安装。不要把 AAR 放进 git。详见 [android/README.md](android/README.md)。
+用 Android Studio 打开 **`android/`** 目录（或在该目录执行 `./gradlew assembleDebug testDebugUnitTest`）。没有 `libbox.aar` 时 Gradle 只打印中文说明（脚本会优先下载预编译 AAR），构建和 `testDebugUnitTest` 仍然进行。连接前运行 `./android/scripts/fetch_libbox.sh` 或 `./gradlew fetchLibbox`，然后重新编译安装。不要把 AAR 放进 git。详见 [android/README.md](android/README.md)。
 
 界面可以在简单模式和高级模式之间切换。简单模式一键连接；高级模式保留节点列表。节点存在应用私有目录 `nodes.json`，不参与备份。
 
@@ -276,7 +297,7 @@ go test ./internal/...
 make package-linux   # 需 fyne CLI + assets/Icon.png
 ```
 
-上面两条测试不打开隧道，也不需要真机或 iOS 签名。`fetch-sing-box.sh` 只在你本机安装 CLI；`fetch_libbox.sh` 才会编译 AAR。缺环境时脚本会先说明缺什么，不会假装已经装好。
+上面两条测试不打开隧道，也不需要真机或 iOS 签名。`fetch-sing-box.sh` 只在你本机安装 CLI。`fetch_libbox.sh` 会先尝试下载预编译 AAR，失败才编译；缺编译环境时脚本会先说明缺什么，不会假装已经装好。脚本选择逻辑可以用 `sh android/scripts/fetch_libbox_test.sh` 检查。
 
 ```
 cmd/client/          桌面入口（GUI + -config 无头）

@@ -16,7 +16,10 @@ val libboxMissingMessage = """
 或在 android 目录运行：
   ./gradlew fetchLibbox
 
-需要 Go 1.26+（sing-box 1.14.6 的 go.mod；至少 Go 1.25）、OpenJDK 17、Android SDK、NDK，以及 GOPATH/bin 里的 gomobile 和 gobind。
+脚本会优先尝试下载预编译 libbox.aar（GitHub：singbox-android/libbox 的 Release，资产名 libbox.aar，默认对应 sing-box 1.14.6）。
+下载失败（HTTP 404、网络错误、主/次版本不匹配、文件无效）才会在本机编译。
+本机编译需要 Go 1.26+、OpenJDK 17、Android SDK、NDK，以及 GOPATH/bin 里的 gomobile 和 gobind。
+要跳过下载、直接编译：COWN_FORCE_BUILD_LIBBOX=1。版本：SING_BOX_VERSION（默认 1.14.6）。
 生成 AAR 后请重新 Sync，并重新编译安装。不要把 AAR 提交进 git。
 ============================================================
 """.trimIndent()
@@ -44,7 +47,7 @@ tasks.register("checkLibbox") {
 
 tasks.register<Exec>("fetchLibbox") {
     group = "cown"
-    description = "运行 scripts/fetch_libbox.sh，生成被 gitignore 的 libbox.aar。"
+    description = "优先下载预编译 libbox.aar；失败则本地编译。产物被 gitignore。"
     workingDir = rootProject.layout.projectDirectory.asFile
     commandLine("sh", "scripts/fetch_libbox.sh")
 }

@@ -2,7 +2,7 @@
 
 Android Studio 工程。连接走 sing-box 1.14.6 的 libbox：`VpnService` 实现 `PlatformInterface.openTun`，`CommandServer.startOrReloadService` 启动隧道。WireGuard 节点会写成 sing-box 的 wireguard endpoint。官方库 `com.wireguard.android:tunnel` 仍用来校验 wg-quick 文本，不再调用 `GoBackend.setState`，避免和 libbox 各开一条 VPN。
 
-`libbox.aar` 不在仓库里。没有它时工程可以编译、管理节点、跑单元测试。连接会显示可复制的命令，并说明生成后要重新编译安装：
+`libbox.aar` 不在仓库里。没有它时工程可以编译、管理节点、跑单元测试。连接会显示可复制的命令，并说明脚本会优先下载预编译 AAR，失败才需要完整环境编译，生成后要重新编译安装：
 
 ```bash
 # 仓库根目录
@@ -12,7 +12,23 @@ Android Studio 工程。连接走 sing-box 1.14.6 的 libbox：`VpnService` 实�
 ./gradlew fetchLibbox
 ```
 
-脚本在下载前检查这些环境，缺什么会一起说明：
+脚本优先从 [singbox-android/libbox Releases](https://github.com/singbox-android/libbox/releases) 下载预编译 `libbox.aar`。默认版本是 sing-box **1.14.6**：
+
+https://github.com/singbox-android/libbox/releases/download/1.14.6/libbox.aar
+
+版本用 `SING_BOX_VERSION` 指定。有同名 Release 且资产名为 `libbox.aar` 就用它；没有时，在同一主版本和次版本里选补丁号最接近的 Release（距离相同用较新的）。1.14.6 的文件大约 114 MB。下载后会检查大小、zip 结构、`AndroidManifest.xml`、`classes.jar` 里的 `io.nekohasekai.libbox`，以及 `jni/*/libbox.so`。
+
+SagerNet/sing-box 官方 Release 提供 CLI 和 APK，不附带 `libbox.aar`。这里用的是 singbox-android/libbox 按对应 sing-box 版本发布的预编译包。
+
+下面的情况会用中文写明原因，然后回退到本地编译。回退前才检查编译环境；缺项会列出来，不会假装编译成功：
+
+- HTTP 404，或 Release 里没有 `libbox.aar`
+- 网络错误
+- 最近的预编译包主版本或次版本与 `SING_BOX_VERSION` 不同
+- 文件过小、不是有效 AAR，或缺少上面的内容
+- `COWN_FORCE_BUILD_LIBBOX=1`（跳过下载，直接编译）
+
+本地编译需要：
 
 | 环境 | 要求 |
 |------|------|
@@ -29,7 +45,7 @@ export PATH="$(go env GOPATH)/bin:$PATH"
 gomobile init
 ```
 
-产物写入 `android/app/libs/libbox.aar`，该路径已被 gitignore。官方 Release 不附带这个 AAR。Gradle Sync 和构建如果发现文件不存在，会打印同样的中文说明，**不会让构建失败**。写好 AAR 后要重新 Sync 并重新安装，否则应用仍走没有 libbox 的代码。
+产物写入 `android/app/libs/libbox.aar`，该路径已被 gitignore。Gradle Sync 和构建如果发现文件不存在，会打印同样的中文说明（优先下载预编译 AAR），**不会让构建失败**。写好 AAR 后要重新 Sync 并重新安装，否则应用仍走没有 libbox 的代码。
 
 ## 构建
 
@@ -53,7 +69,7 @@ Gradle 会从 Maven Central 下载 `com.wireguard.android:tunnel:1.0.20260102`�
 - **订阅**：应用只向你填写的 http/https 地址发 GET（`User-Agent: CownVPN/0.1`），不把正文转发到别的服务。支持的格式见仓库根目录 README。失败时会写明尝试的格式（Clash YAML、sing-box JSON、分享链接或 wg-quick）和缺少的字段。
 - **模式**：按钮会标出当前是简单模式还是高级模式。简单模式一键连接（有延迟数据时选最快节点，否则默认节点，再否则当前节点）。高级模式保留节点列表，并可以查看 sing-box 配置、路由规则、日志，以及编辑当前节点。已连接时切换模式，下次连接才生效。点连接后，状态会写上节点名、协议和分流/全局。
 - **节点**：列表里可以查看、选择、重命名、删除、设为默认、测试延迟。点卡片在已连接时会先断开再连到新节点。「选择」只改当前节点。
-- **连接**：简单模式用自动选择的节点，高级模式用当前节点，没有当前节点时用默认节点。先请求通知权限（Android 13+），再 `VpnService.prepare`。用户同意后，前台服务启动 libbox。没有 `libbox.aar` 时这里失败，提示运行 `./android/scripts/fetch_libbox.sh` 或 `./gradlew fetchLibbox`，并说明要重新编译安装。节点列表仍然可用。
+- **连接**：简单模式用自动选择的节点，高级模式用当前节点，没有当前节点时用默认节点。先请求通知权限（Android 13+），再 `VpnService.prepare`。用户同意后，前台服务启动 libbox。没有 `libbox.aar` 时这里失败，提示运行 `./android/scripts/fetch_libbox.sh` 或 `./gradlew fetchLibbox`。提示里会说明脚本优先尝试下载预编译 AAR，下载失败才需要本机编译，并且要重新编译安装。节点列表仍然可用。
 - **验证**：用 `com.wireguard.config.Config.parse` 检查密钥、Address、DNS、AllowedIPs、Endpoint。`Table`、`PreUp`、`PostUp`、`PreDown`、`PostDown`、`SaveConfig` 会在解析前去掉，因为 Android 的路由来自 AllowedIPs。
 - **延迟**：对 Endpoint 主机执行 `/system/bin/ping -c 1 -W 2`。这不是 WireGuard 握手，也不读取私钥。没有 ICMP 回复时显示「无响应」，不代表节点一定连不上。
 - **自动重连**：打开开关后，只有隧道曾经连上、之后又意外断开时才会重试当前节点（或默认节点），间隔 3 秒，最多 5 次。点「断开」或系统撤销 VPN（`onRevoke`）不会重连。
