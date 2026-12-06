@@ -1,6 +1,8 @@
 # iOS / iPadOS 集成指南（约 30 分钟上手）
 
-目标：持有 **Apple Developer** 帐号的人，按本文在 Xcode 里搭出可在真机调试的 Packet Tunnel 客户端。
+本阶段已经能在主 App 里管理节点，并把 `.conf` 或二维码交给**官方 WireGuard**。下面的 Network Extension 仍是以后要用的未签名骨架，不需要为了导入节点而做完。
+
+目标：持有 **Apple Developer** 帐号的人，按本文在 Xcode 里搭出可在真机调试的 Packet Tunnel 客户端。签名不要放进仓库，这个 Cloud VM 也不能使用付费团队证书。
 
 > 本仓库**不能**提供「免签名即可运行」的完整 `.xcodeproj`。Network Extension、App Group、Provisioning Profile 必须由你的开发者帐号签发。
 

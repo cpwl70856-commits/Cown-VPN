@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/user/mywgclient/internal/config"
-	"github.com/user/mywgclient/internal/tunnel"
+	"github.com/user/mywgclient/internal/engine"
+	"github.com/user/mywgclient/internal/node"
 	"github.com/user/mywgclient/internal/ui"
 )
 
@@ -39,31 +40,35 @@ func runHeadless(path string, timeout time.Duration, routeMode string) {
 		fmt.Fprintf(os.Stderr, "config: %v\n", err)
 		os.Exit(1)
 	}
-	t := tunnel.New()
-	defer t.Disconnect()
-
-	mode := tunnel.RouteModeSplit
-	if routeMode == "global" {
-		mode = tunnel.RouteModeGlobal
+	n, err := node.FromConfig(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "config: %v\n", err)
+		os.Exit(1)
 	}
-
-	endpoint := ""
-	if p := cfg.PrimaryPeer(); p != nil {
-		endpoint = p.Endpoint
+	if routeMode != "global" {
+		routeMode = "split"
 	}
-	slog.Info("connecting", "endpoint", endpoint, "addr", cfg.Address, "route_mode", mode)
-	if err := t.ConnectWithOptions(cfg, timeout, tunnel.ConnectOptions{RouteMode: mode}); err != nil {
+	text, err := node.Generate(n, routeMode)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sing-box: %v\n", err)
+		os.Exit(1)
+	}
+	slog.Info("connecting", "endpoint", n.Endpoint(), "route_mode", routeMode, "engine", "sing-box")
+	sess, err := engine.Start(text)
+	if err != nil {
 		slog.Error("connect failed", "err", err)
 		os.Exit(1)
 	}
-	slog.Info("connected", "iface", t.Name(), "addr", t.Address(), "routes", len(t.AppliedRoutes()))
+	defer sess.Stop()
+	slog.Info("sing-box started", "version", node.SingBoxVersion)
+	_ = timeout
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	select {
 	case sig := <-sigCh:
-		slog.Info("signal received, cleaning routes and exiting", "signal", sig.String())
-	case <-t.Wait():
-		slog.Warn("tunnel device closed unexpectedly")
+		slog.Info("signal received, stopping sing-box", "signal", sig.String())
+	case <-sess.Done():
+		slog.Warn("sing-box exited", "log", sess.Logs())
 	}
 }
